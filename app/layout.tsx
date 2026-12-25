@@ -1,10 +1,15 @@
-import type { Metadata } from 'next';
+import type { Metadata, Viewport } from 'next';
 import './globals.css';
 
 export const metadata: Metadata = {
   title: '오늘핏 — 오늘 날씨에 맞는 외출 준비',
+  manifest: '/manifest.webmanifest',
+  icons: { icon: '/favicon.svg', apple: '/apple-touch-icon.png' },
+  appleWebApp: { capable: true, title: '오늘핏' },
   description: '오늘의 날씨, 챙길 것, 내 취향과 옷장을 반영한 옷차림을 한 번에 확인하세요.',
 };
+
+export const viewport: Viewport = { width: 'device-width', initialScale: 1, viewportFit: 'cover', themeColor: '#f4f6f3' };
 
 export default function RootLayout({ children }: Readonly<{ children: React.ReactNode }>) {
   return (

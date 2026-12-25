@@ -26,7 +26,7 @@ type KmaPoint = {
 };
 
 const knownLocations: Location[] = [
-  { aliases: ['서울', '서울시', '용산', '강남', '마포', '종로'], name: '서울', latitude: 37.5665, longitude: 126.978, nx: 60, ny: 127 },
+  { aliases: ['서울', '종로', '용산', '성동', '광진', '동대문', '중랑', '성북', '강북', '도봉', '노원', '은평', '서대문', '마포', '양천', '강서', '구로', '금천', '영등포', '동작', '관악', '서초', '강남', '송파', '강동'], name: '서울', latitude: 37.5665, longitude: 126.978, nx: 60, ny: 127 },
   { aliases: ['부산', '부산시', '해운대'], name: '부산', latitude: 35.1796, longitude: 129.0756, nx: 98, ny: 76 },
   { aliases: ['인천', '인천시'], name: '인천', latitude: 37.4563, longitude: 126.7052, nx: 55, ny: 124 },
   { aliases: ['대구', '대구시'], name: '대구', latitude: 35.8714, longitude: 128.6014, nx: 89, ny: 90 },
@@ -36,7 +36,7 @@ const knownLocations: Location[] = [
   { aliases: ['세종', '세종시'], name: '세종', latitude: 36.48, longitude: 127.289, nx: 66, ny: 103 },
   { aliases: ['제주', '제주시'], name: '제주', latitude: 33.4996, longitude: 126.5312, nx: 52, ny: 38 },
   { aliases: ['수원', '수원시'], name: '수원', latitude: 37.2636, longitude: 127.0286, nx: 60, ny: 121 },
-  { aliases: ['성남', '성남시', '판교'], name: '성남', latitude: 37.4449, longitude: 127.1389, nx: 62, ny: 123 },
+  { aliases: ['성남', '판교', '분당'], name: '성남', latitude: 37.4449, longitude: 127.1389, nx: 62, ny: 123 },
   { aliases: ['고양', '고양시', '일산'], name: '고양', latitude: 37.6584, longitude: 126.832, nx: 57, ny: 128 },
   { aliases: ['청주', '청주시'], name: '청주', latitude: 36.6424, longitude: 127.489, nx: 69, ny: 107 },
   { aliases: ['전주', '전주시'], name: '전주', latitude: 35.8242, longitude: 127.148, nx: 63, ny: 89 },
@@ -75,6 +75,37 @@ const locationProvince: Record<string, string> = {
   청주: '충북', 전주: '전북', 춘천: '강원', 강릉: '강원',
 };
 
+// 격자는 좌표로 계산하고, 자외선·특보는 관할이 같은 주요 도시(metaCity)의 코드를 사용합니다.
+const moreLocations: Array<[name: string, latitude: number, longitude: number, province: string, metaCity: string]> = [
+  ['부천', 37.5034, 126.766, '경기', '수원'], ['안양', 37.3943, 126.9568, '경기', '수원'],
+  ['안산', 37.3219, 126.8309, '경기', '수원'], ['용인', 37.2411, 127.1776, '경기', '수원'],
+  ['화성', 37.1995, 126.8312, '경기', '수원'], ['평택', 36.9921, 127.1129, '경기', '수원'],
+  ['의정부', 37.7381, 127.0337, '경기', '고양'], ['남양주', 37.636, 127.2165, '경기', '고양'],
+  ['파주', 37.7599, 126.7802, '경기', '고양'], ['김포', 37.6153, 126.7156, '경기', '고양'],
+  ['하남', 37.5393, 127.2149, '경기', '성남'], ['원주', 37.3422, 127.9202, '강원', '춘천'],
+  ['속초', 38.207, 128.5918, '강원', '강릉'], ['천안', 36.8151, 127.1139, '충남', '대전'],
+  ['아산', 36.7898, 127.0018, '충남', '대전'], ['충주', 36.991, 127.9259, '충북', '청주'],
+  ['군산', 35.9676, 126.7369, '전북', '전주'], ['익산', 35.9483, 126.9577, '전북', '전주'],
+  ['목포', 34.8118, 126.3922, '전남', '광주'], ['여수', 34.7604, 127.6622, '전남', '광주'],
+  ['순천', 34.9506, 127.4872, '전남', '광주'], ['포항', 36.019, 129.3435, '경북', '대구'],
+  ['경주', 35.8562, 129.2247, '경북', '대구'], ['구미', 36.1195, 128.3446, '경북', '대구'],
+  ['안동', 36.5684, 128.7294, '경북', '대구'], ['창원', 35.2279, 128.6811, '경남', '부산'],
+  ['김해', 35.2285, 128.8894, '경남', '부산'], ['진주', 35.1799, 128.1076, '경남', '부산'],
+  ['거제', 34.8806, 128.6211, '경남', '부산'], ['서귀포', 33.2541, 126.5601, '제주', '제주'],
+];
+
+function findLocation(query: string): Location | undefined {
+  const candidates: Location[] = [
+    ...knownLocations,
+    ...moreLocations.map(([name, latitude, longitude]) => ({ aliases: [name], name, latitude, longitude, ...toKmaGrid(latitude, longitude) })),
+  ];
+  // "부산 강서구"는 부산, "해운대구"는 대구가 아닌 부산이 되도록 가장 앞에 나온 이름을 고릅니다.
+  return candidates
+    .flatMap((place) => place.aliases.map((alias) => ({ place, at: query.indexOf(alias) })))
+    .filter(({ at }) => at >= 0)
+    .sort((a, b) => a.at - b.at)[0]?.place;
+}
+
 function nearestKnownLocation(latitude: number, longitude: number) {
   return knownLocations.reduce((nearest, candidate) => {
     const nearestDistance = (nearest.latitude - latitude) ** 2 + (nearest.longitude - longitude) ** 2;
@@ -84,10 +115,13 @@ function nearestKnownLocation(latitude: number, longitude: number) {
 }
 
 function getLocationMetadata(location: Location) {
-  return locationMetadata[location.name] || locationMetadata[nearestKnownLocation(location.latitude, location.longitude).name] || locationMetadata.서울;
+  const metaCity = moreLocations.find(([name]) => name === location.name)?.[4] ?? location.name;
+  return locationMetadata[metaCity] || locationMetadata[nearestKnownLocation(location.latitude, location.longitude).name] || locationMetadata.서울;
 }
 
 function getLocationProvince(location: Location) {
+  const province = moreLocations.find(([name]) => name === location.name)?.[3];
+  if (province) return province;
   const knownName = location.name in locationProvince
     ? location.name
     : nearestKnownLocation(location.latitude, location.longitude).name;
@@ -184,7 +218,7 @@ function estimateApparentTemperature(temperature: number, humidity: number, wind
   }
 
   const vaporPressure = (Math.max(0, Math.min(100, humidity)) / 100) * 6.105 * Math.exp((17.27 * temperature) / (237.7 + temperature));
-  return temperature + 0.33 * vaporPressure - 0.7 * windKmh - 4;
+  return temperature + 0.33 * vaporPressure - 0.7 * Math.max(0, windSpeedMs) - 4;
 }
 
 function toKmaGrid(latitude: number, longitude: number) {
@@ -433,10 +467,8 @@ export async function GET(request: Request) {
     const query = (url.searchParams.get('location') || '서울').trim().slice(0, 80);
     const latitude = Number(url.searchParams.get('lat'));
     const longitude = Number(url.searchParams.get('lon'));
-    const hasCoordinates = Number.isFinite(latitude) && Number.isFinite(longitude);
-    const known = knownLocations.find((place) => place.aliases.some((alias) => query.includes(alias)));
-
-    let location: Location | undefined = known;
+    const hasCoordinates = url.searchParams.has('lat') && url.searchParams.has('lon') && Number.isFinite(latitude) && Number.isFinite(longitude);
+    let location = findLocation(query);
     if (!location && hasCoordinates) {
       // The KMA grid is nationwide for South Korea, but coordinates outside
       // the Korean Peninsula cannot be mapped to a useful domestic forecast.
@@ -458,7 +490,7 @@ export async function GET(request: Request) {
     }
 
     if (!location) {
-      return Response.json({ message: '현재는 주요 도시 또는 현재 위치 좌표를 사용해 주세요.' }, { status: 400 });
+      return Response.json({ message: '아직 지원하지 않는 지역이에요. 가까운 도시 이름을 입력하거나 현재 위치를 사용해 주세요.' }, { status: 400 });
     }
 
     const now = getKstParts();
@@ -492,11 +524,20 @@ export async function GET(request: Request) {
     const apparentTemperature = estimateApparentTemperature(currentTemperature, currentHumidity, currentWindSpeed);
     const description = toWeatherDescription(toNumber(currentValues.PTY), toNumber(currentValues.SKY));
     const todayPoints = points.filter((point) => point.date === dateText(now));
-    const todayTemperatures = todayPoints
+    // 02시 이후 발표분에는 이미 지난 오늘의 최저·최고 기온이 빠지므로 02시 발표분에서 읽습니다.
+    let dayPoints = todayPoints;
+    if (base.baseDate === dateText(now) && base.baseTime !== '0200') {
+      forecastUrl.searchParams.set('base_time', '0200');
+      forecastUrl.searchParams.set('numOfRows', '300');
+      const early = await fetchKmaJson(forecastUrl, '일 최저·최고기온').catch(() => null);
+      const earlyPoints = collectPoints(early).filter((point) => point.date === dateText(now));
+      if (earlyPoints.length > 0) dayPoints = earlyPoints;
+    }
+    const todayTemperatures = [...dayPoints, ...todayPoints]
       .map((point) => toNumber(point.values.TMP, NaN))
       .filter(Number.isFinite);
-    const maxTemperature = getDailyTemperature(todayPoints, 'TMX', Math.max(...todayTemperatures, currentTemperature));
-    const minTemperature = getDailyTemperature(todayPoints, 'TMN', Math.min(...todayTemperatures, currentTemperature));
+    const maxTemperature = Math.max(getDailyTemperature(dayPoints, 'TMX', currentTemperature), ...todayTemperatures, currentTemperature);
+    const minTemperature = Math.min(getDailyTemperature(dayPoints, 'TMN', currentTemperature), ...todayTemperatures, currentTemperature);
     const dailyPrecipitationProbability = Math.max(
       ...todayPoints.map((point) => toNumber(point.values.POP)),
       toNumber(currentValues.POP),

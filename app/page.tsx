@@ -16,7 +16,9 @@ import {
   Plus,
   RefreshCw,
   Search,
+  Share2,
   Shirt,
+  ShoppingBag,
   Snowflake,
   Sun,
   Trash2,
@@ -29,6 +31,7 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select';
 import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group';
+import { inferCategory, itemQuery, kstDate, restingItemIds, shopLinks, styleQuery, type WornEntry } from '@/lib/outfit';
 
 type WeatherKind = 'sun' | 'cloud' | 'rain' | 'snow' | 'storm' | 'fog';
 type WeatherData = {
@@ -102,7 +105,7 @@ type WardrobeResponse = {
 };
 type FormSubmitEvent = { preventDefault: () => void };
 type WardrobeDraft = { draftId: number; name: string; category: string };
-type RecommendationOverrides = { gender?: 'female' | 'male'; style?: string; activity?: string; sensitivity?: string; wardrobe?: WardrobeItem[]; selectedItems?: string[]; refreshToken?: number };
+type RecommendationOverrides = { gender?: 'female' | 'male'; style?: string; activity?: string; sensitivity?: string; wardrobe?: WardrobeItem[]; selectedItems?: string[]; refreshToken?: number; worn?: WornEntry[]; restRecentlyWorn?: boolean };
 type WeatherRequester = (query: string, coordinates?: { latitude: number; longitude: number }, overrides?: RecommendationOverrides) => Promise<WeatherData>;
 
 type ModelContext = {
@@ -179,15 +182,12 @@ function getWardrobeStyles(items: WardrobeItem[]) {
   return styles.filter((item) => ownedStyles.has(item));
 }
 
-function inferOutfitCategory(itemName: string, index: number, items: WardrobeItem[]) {
-  const ownedItem = items.find((item) => item.name === itemName);
-  if (ownedItem) return ownedItem.category;
-  if (/신발|부츠|로퍼|스니커즈|운동화|샌들|shoes/i.test(itemName)) return '신발';
-  if (/아우터|재킷|자켓|코트|패딩|가디건|바람막이|outer/i.test(itemName)) return '아우터';
-  if (/하의|바지|팬츠|슬랙스|치노|스커트|bottom/i.test(itemName)) return '하의';
-  if (/가방|우산|모자|장갑|목도리|액세서리/i.test(itemName)) return '액세서리';
-  return index === 1 ? '하의' : index >= 3 ? '신발' : '상의';
-}
+const navItems = [
+  { id: 'today', label: '오늘', Icon: Sun },
+  { id: 'shop', label: '쇼핑', Icon: ShoppingBag },
+  { id: 'profile', label: '내 취향', Icon: UserRound },
+  { id: 'wardrobe', label: '내 옷장', Icon: Shirt },
+];
 
 const dateLabel = new Intl.DateTimeFormat('ko-KR', {
   year: 'numeric', month: 'long', day: 'numeric', weekday: 'long', timeZone: 'Asia/Seoul',
@@ -218,7 +218,15 @@ export default function Home() {
   const [missingItems, setMissingItems] = useState<SuggestedItem[]>([]);
   const [recommendationCycle, setRecommendationCycle] = useState(0);
   const [storageReady, setStorageReady] = useState(false);
+  const [worn, setWorn] = useState<WornEntry[]>([]);
+  const [restRecentlyWorn, setRestRecentlyWorn] = useState(true);
+  const [shopStyle, setShopStyle] = useState<string>();
+  const [shopCategory, setShopCategory] = useState('아우터');
+  const [shopText, setShopText] = useState<string>();
+  const [mobileCategory, setMobileCategory] = useState('상의');
+  const [activeSection, setActiveSection] = useState('today');
   const nextWardrobeDraftId = useRef(2);
+  const latestRecommendationRequest = useRef(0);
 
   const requestRecommendation = useCallback(async (
     nextWeather: WeatherData,
@@ -226,6 +234,10 @@ export default function Home() {
   ) => {
     const nextWardrobe = overrides?.wardrobe ?? wardrobe;
     const nextSelected = overrides?.selectedItems ?? selectedItems;
+    const nextWorn = overrides?.worn ?? worn;
+    const resting = (overrides?.restRecentlyWorn ?? restRecentlyWorn) ? restingItemIds(nextWardrobe, nextSelected, nextWorn) : [];
+    // 지역을 연달아 바꿔도 늦게 도착한 이전 추천이 최신 추천을 덮어쓰지 않게 합니다.
+    const requestId = ++latestRecommendationRequest.current;
     setIsRecommendationLoading(true);
     try {
       const response = await fetch('/api/recommend/', {
@@ -239,21 +251,22 @@ export default function Home() {
             activity: overrides?.activity ?? activity,
             sensitivity: overrides?.sensitivity ?? sensitivity,
           },
-          wardrobe: nextWardrobe.map((item) => ({ ...item, selected: nextSelected.includes(item.id) })),
+          wardrobe: nextWardrobe.map((item) => ({ ...item, selected: nextSelected.includes(item.id) && !resting.includes(item.id) })),
           refreshToken: overrides?.refreshToken,
         }),
       });
       if (!response.ok) throw new Error('추천을 불러오지 못했어요.');
       const result = await response.json() as RecommendationResponse;
+      if (requestId !== latestRecommendationRequest.current) return result;
       setRecommendations(result.data.length > 0 ? result.data : [defaultRecommendation]);
       setActiveRecommendationIndex(0);
       setRecommendationSource(result.source ?? 'local');
       setMissingItems(result.missingItems ?? []);
       return result;
     } finally {
-      setIsRecommendationLoading(false);
+      if (requestId === latestRecommendationRequest.current) setIsRecommendationLoading(false);
     }
-  }, [activity, gender, sensitivity, selectedItems, style, wardrobe]);
+  }, [activity, gender, restRecentlyWorn, sensitivity, selectedItems, style, wardrobe, worn]);
 
   const requestWardrobe = useCallback(async () => {
     const response = await fetch('/api/wardrobe/');
@@ -309,7 +322,13 @@ export default function Home() {
   const activeRecommendation = recommendations[activeRecommendationIndex] ?? recommendations[0] ?? defaultRecommendation;
   const recommendationRef = useRef(activeRecommendation);
   const normalizedWardrobeSearch = wardrobeSearch.trim().toLowerCase();
-  const availableStyles = getWardrobeStyles(wardrobe);
+  // 옷장이 비어 있으면 가진 옷과 무관하게 원하는 스타일을 고를 수 있어야 합니다.
+  const availableStyles = wardrobe.length > 0 ? getWardrobeStyles(wardrobe) : styles;
+  const weatherReady = weather !== defaultWeather;
+  const recommendationReady = recommendations[0] !== defaultRecommendation;
+  const restingIds = restRecentlyWorn ? restingItemIds(wardrobe, selectedItems, worn) : [];
+  const wornToday = worn.some((entry) => entry.date === kstDate() && entry.items.join() === activeRecommendation.outfitItems.join());
+  const shopQuery = shopText ?? styleQuery(gender, shopStyle ?? style, shopCategory, weather.current.apparentTemperature);
   const firstAvailableStyle = availableStyles[0] ?? '';
   const selectedStyleIsAvailable = availableStyles.includes(style);
   const visibleWardrobe = wardrobe.filter((item) => (
@@ -339,12 +358,15 @@ export default function Home() {
     let nextSelected: string[] = [];
     let savedSelectedItems: string[] | undefined;
     let nextLocation = '서울';
+    let nextWorn: WornEntry[] = [];
+    let nextRest = true;
 
     if (saved) {
       try {
         const parsed = JSON.parse(saved) as {
           gender?: 'female' | 'male'; style?: string; activity?: string; sensitivity?: string;
           selectedItems?: string[]; location?: string; wardrobe?: WardrobeItem[];
+          worn?: WornEntry[]; restRecentlyWorn?: boolean;
         };
         nextGender = parsed.gender ?? nextGender;
         nextStyle = parsed.style ?? nextStyle;
@@ -352,6 +374,8 @@ export default function Home() {
         nextSensitivity = parsed.sensitivity ?? nextSensitivity;
         savedSelectedItems = parsed.selectedItems;
         nextLocation = parsed.location ?? nextLocation;
+        nextWorn = Array.isArray(parsed.worn) ? parsed.worn : [];
+        nextRest = parsed.restRecentlyWorn ?? true;
         if (Array.isArray(parsed.wardrobe)) {
           nextWardrobe = parsed.wardrobe.filter((item) => (
             item
@@ -371,6 +395,8 @@ export default function Home() {
           setLocationInput(nextLocation);
           setWardrobe(nextWardrobe);
           setSelectedItems(nextSelected);
+          setWorn(nextWorn);
+          setRestRecentlyWorn(nextRest);
         });
       } catch {
         window.localStorage.removeItem('onul-fit-preferences');
@@ -400,7 +426,7 @@ export default function Home() {
 
       void requestWeatherRef.current(nextLocation, undefined, {
         gender: nextGender, style: nextStyle, activity: nextActivity, sensitivity: nextSensitivity,
-        wardrobe: nextWardrobe, selectedItems: nextSelected,
+        wardrobe: nextWardrobe, selectedItems: nextSelected, worn: nextWorn, restRecentlyWorn: nextRest,
       }).catch(() => undefined);
     })();
   }, [requestWardrobe]);
@@ -408,9 +434,9 @@ export default function Home() {
   useEffect(() => {
     if (!storageReady) return;
     window.localStorage.setItem('onul-fit-preferences', JSON.stringify({
-      gender, style, activity, sensitivity, selectedItems, location: weather.location, wardrobe,
+      gender, style, activity, sensitivity, selectedItems, location: weather.location, wardrobe, worn, restRecentlyWorn,
     }));
-  }, [storageReady, gender, style, activity, sensitivity, selectedItems, wardrobe, weather.location]);
+  }, [storageReady, gender, style, activity, sensitivity, selectedItems, wardrobe, weather.location, worn, restRecentlyWorn]);
 
   useEffect(() => {
     const context = (document as Document & { modelContext?: ModelContext }).modelContext;
@@ -439,6 +465,38 @@ export default function Home() {
     return () => lifecycle.abort();
   }, [gender, style, activity, sensitivity, wardrobe, selectedItems]);
 
+  useEffect(() => {
+    const observer = new IntersectionObserver((entries) => {
+      const visible = entries.find((entry) => entry.isIntersecting);
+      if (visible) setActiveSection(visible.target.id);
+    }, { rootMargin: '-45% 0px -50% 0px' });
+    navItems.forEach(({ id }) => {
+      const section = document.getElementById(id);
+      if (section) observer.observe(section);
+    });
+    return () => observer.disconnect();
+  }, []);
+
+  function toggleWornToday() {
+    const today = kstDate();
+    const others = worn.filter((entry) => entry.date !== today && entry.date >= kstDate(7));
+    setWorn(wornToday ? others : [...others, { date: today, items: activeRecommendation.outfitItems }]);
+    setMessage(wornToday ? '오늘 입은 옷 기록을 취소했어요.' : '오늘 입은 옷으로 기록했어요. 상의와 하의는 이틀 동안 추천에서 쉬어요.');
+  }
+
+  async function shareOutfit() {
+    const text = `[오늘핏] ${weather.location} ${weather.current.temperature}° · ${activeRecommendation.strategyLabel}\n${activeRecommendation.outfitItems.join(', ')}`;
+    try {
+      if (navigator.share) await navigator.share({ text });
+      else {
+        await navigator.clipboard.writeText(text);
+        setMessage('코디를 클립보드에 복사했어요.');
+      }
+    } catch (error) {
+      if (!(error instanceof DOMException && error.name === 'AbortError')) setMessage('코디를 공유하지 못했어요.');
+    }
+  }
+
   async function updateLocation(event: FormSubmitEvent) {
     event.preventDefault();
     const nextLocation = locationInput.trim();
@@ -458,7 +516,10 @@ export default function Home() {
     setMessage('현재 위치를 확인하고 있어요.');
     navigator.geolocation.getCurrentPosition(
       (position) => void requestWeather('현재 위치', { latitude: position.coords.latitude, longitude: position.coords.longitude }).catch(() => undefined),
-      () => setMessage('위치 권한을 확인하거나 지역을 직접 입력해 주세요.'),
+      () => {
+        setLocationInput(weather.location);
+        setMessage('위치 권한을 확인하거나 지역을 직접 입력해 주세요.');
+      },
       { enableHighAccuracy: true, timeout: 10_000, maximumAge: 0 },
     );
   }
@@ -530,8 +591,10 @@ export default function Home() {
       }
 
       const nextWardrobe = result.data.wardrobeItems;
+      // 이미 제외해 둔 옷은 옷을 추가한 뒤에도 계속 제외합니다.
+      const excluded = wardrobe.filter((item) => !selectedItems.includes(item.id)).map((item) => item.id);
       const nextSelected = nextWardrobe
-        .filter((item) => item.selected !== false)
+        .filter((item) => item.selected !== false && !excluded.includes(item.id))
         .map((item) => item.id);
       setWardrobe(nextWardrobe);
       setSelectedItems(nextSelected);
@@ -564,6 +627,7 @@ export default function Home() {
 
   async function refreshRecommendation() {
     setMessage('저장한 취향으로 추천을 다시 만들고 있어요.');
+    document.getElementById('outfit')?.scrollIntoView();
     try {
       const nextCycle = recommendationCycle + 1;
       setRecommendationCycle(nextCycle);
@@ -585,9 +649,7 @@ export default function Home() {
           <span className="brand-lockup"><strong>오늘핏</strong><small>ONUL FIT</small></span>
         </a>
         <nav className="main-nav" aria-label="주요 메뉴">
-          <a className="active" href="#today">오늘</a>
-          <a href="#wardrobe">내 옷장</a>
-          <a href="#profile">오늘 입을 옷</a>
+          {navItems.map(({ id, label }) => <a key={id} className={activeSection === id ? 'active' : ''} href={`#${id}`}>{label}</a>)}
         </nav>
         <div className="header-profile">
           <span className="sync-dot" />
@@ -622,7 +684,8 @@ export default function Home() {
         <output className="status-line" aria-live="polite"><span className="status-pulse" />{message}</output>
 
         <section className="dashboard-grid" id="today">
-          <article className="weather-card">
+          <article className="weather-card" aria-busy={!weatherReady}>
+            {!weatherReady ? <Pending loading={isLoading} loadingText="날씨를 확인하고 있어요" failedText="날씨를 불러오지 못했어요" onRetry={() => void requestWeather(locationInput).catch(() => undefined)} /> : <>
             <div className="card-topline">
               <span><MapPin /> {weather.location}</span>
               <span>{weather.updatedAt} 기준 · {weather.source}</span>
@@ -643,11 +706,12 @@ export default function Home() {
               <div><Wind /><span>바람<strong>{weather.current.windSpeed} m/s</strong></span></div>
               <div><Sun /><span>자외선<strong>{weather.current.uvLabel}</strong></span></div>
             </div>
-            <div className="weather-note"><EssentialIcon name={activeRecommendation.essentials[0]?.name ?? ''} /><p><strong>{weather.weatherAlert || `${activeRecommendation.essentials[0]?.name ?? '외출 준비'}을(를) 확인하세요.`}</strong><span>{weather.weatherAlert ? '기상청 공식 특보를 확인하고 외출 시 주의하세요.' : activeRecommendation.notice}</span></p></div>
+            {(weather.weatherAlert || recommendationReady) && <div className="weather-note"><EssentialIcon name={activeRecommendation.essentials[0]?.name ?? ''} /><p><strong>{weather.weatherAlert || `${activeRecommendation.essentials[0]?.name ?? '외출 준비물'} 챙기세요`}</strong><span>{weather.weatherAlert ? '기상청 공식 특보를 확인하고 외출 시 주의하세요.' : activeRecommendation.notice}</span></p></div>}
+            </>}
           </article>
 
-          <article className="outfit-card">
-            <div className="outfit-copy">
+          <article className={isRecommendationLoading && recommendationReady ? 'outfit-card refreshing' : 'outfit-card'} id="outfit" aria-busy={isBusy}>
+            {!recommendationReady ? <Pending loading={isBusy} loadingText="AI가 오늘의 코디를 고르고 있어요 (약 10초)" failedText="추천을 아직 받지 못했어요" onRetry={() => void refreshRecommendation()} /> : <div className="outfit-copy">
               <div className="outfit-variant-tabs" role="tablist" aria-label="코디 추천 기준">
                 {recommendations.map((item, index) => (
                   <button
@@ -666,11 +730,15 @@ export default function Home() {
               <h2>{activeRecommendation.headline}</h2>
               <p>{activeRecommendation.description}</p>
               {!activeRecommendation.complete && activeRecommendation.missingCategories.length > 0 && <div className="partial-recommendation" role="status"><strong>옷장이 조금 부족해요</strong><span>{activeRecommendation.missingCategories.join(' · ')}를 추가하면 코디를 완성할 수 있어요.</span></div>}
-              <ul className="outfit-item-list">{activeRecommendation.outfitItems.map((item, index) => {
-                const category = inferOutfitCategory(item, index, wardrobe);
+              <ul className="outfit-item-list">{activeRecommendation.outfitItems.map((item) => {
+                const category = wardrobe.find((owned) => owned.name === item)?.category ?? inferCategory(item);
                 return <li key={item}><span className="outfit-item-icon" aria-hidden="true">{wardrobeCategoryEmoji[category] ?? '👕'}</span><span><small>{category}</small><strong>{item}</strong></span></li>;
               })}</ul>
               <div className="outfit-tags">{activeRecommendation.tags.map((tag) => <span key={tag}>{tag}</span>)}</div>
+              <div className="outfit-actions">
+                <Button variant={wornToday ? 'default' : 'outline'} aria-pressed={wornToday} onClick={toggleWornToday}><Check /> {wornToday ? '오늘 입었어요' : '오늘 이 코디 입기'}</Button>
+                <Button variant="outline" onClick={() => void shareOutfit()}><Share2 /> 공유</Button>
+              </div>
               <button
                 className="text-link"
                 type="button"
@@ -679,10 +747,10 @@ export default function Home() {
               >
                 다음 조합 보기 <ArrowRight />
               </button>
-            </div>
+            </div>}
           </article>
 
-          <article className="hourly-card">
+          {weatherReady && <article className="hourly-card">
             <div className="section-heading">
               <div><span className="section-kicker">시간대별</span><h2>오늘의 기온과 강수 가능성</h2></div>
               <span className="subtle-label">{weather.location} 기준</span>
@@ -694,9 +762,9 @@ export default function Home() {
                 </div>
               ))}
             </div>
-          </article>
+          </article>}
 
-          <article className="essentials-card">
+          {recommendationReady && <article className="essentials-card">
             <div className="section-heading compact"><div><span className="section-kicker">외출 준비</span><h2>오늘 챙길 것</h2></div><span className="count-label">{activeRecommendation.essentials.length}</span></div>
             <div className="essential-list">
               {activeRecommendation.essentials.map((item) => (
@@ -705,7 +773,7 @@ export default function Home() {
                 </div>
               ))}
             </div>
-          </article>
+          </article>}
 
           {missingItems.length > 0 && (
             <article className="missing-items-card">
@@ -714,6 +782,7 @@ export default function Home() {
                 {missingItems.map((item) => (
                   <div className={item.priority === 'high' ? 'essential-item required' : 'essential-item'} key={item.name}>
                     <span className="essential-icon" aria-hidden="true">{wardrobeCategoryEmoji[item.category] ?? '🛍️'}</span><p><strong>{item.name}</strong><small>{item.reason}</small></p><span>{item.priority === 'high' ? '구매 추천' : item.priority === 'medium' ? '있으면 좋아요' : '참고'}</span>
+                    <ShopLinks query={itemQuery(gender, item.name)} gender={gender} />
                   </div>
                 ))}
               </div>
@@ -722,6 +791,22 @@ export default function Home() {
         </section>
 
         <section className="settings-grid">
+          <article className="shop-card" id="shop">
+            <div className="section-heading"><div><span className="section-kicker">옷이 없을 때</span><h2>원하는 스타일 쇼핑하기</h2></div></div>
+            <p className="shop-lead">스타일과 종류를 고르면 오늘 날씨에 맞는 검색어로 쇼핑몰을 열어드려요.</p>
+            <div className="shop-chips" role="group" aria-label="쇼핑할 스타일">
+              {styles.map((item) => <button key={item} type="button" aria-pressed={(shopStyle ?? style) === item} onClick={() => { setShopStyle(item); setShopText(undefined); }}>{item}</button>)}
+            </div>
+            <div className="shop-chips" role="group" aria-label="쇼핑할 옷 종류">
+              {wardrobeCategories.map((item) => <button key={item} type="button" aria-pressed={shopCategory === item} onClick={() => { setShopCategory(item); setShopText(undefined); }}>{wardrobeCategoryEmoji[item]} {item}</button>)}
+            </div>
+            <label className="wardrobe-search shop-search">
+              <Search aria-hidden="true" />
+              <Input value={shopQuery} maxLength={80} onChange={(event) => setShopText(event.target.value)} placeholder="예: 검정 울 코트" aria-label="쇼핑 검색어" />
+            </label>
+            {shopQuery.trim() ? <ShopLinks query={shopQuery} gender={gender} /> : <small className="style-helper">찾고 싶은 옷을 입력해 주세요.</small>}
+          </article>
+
           <article className="profile-card" id="profile">
             <div className="section-heading"><div><span className="section-kicker">오늘 입을 옷은?</span><h2>오늘의 선택</h2></div><span className="saved-label"><Check /> 자동 저장</span></div>
             <div className="preference-row">
@@ -747,14 +832,15 @@ export default function Home() {
                 ) : (
                   <div className="style-empty">옷장에 스타일 정보가 있는 옷을 먼저 추가해 주세요.</div>
                 )}
-                <small className="style-helper">현재 옷장에 있는 스타일만 선택할 수 있어요.</small>
+                <small className="style-helper">{wardrobe.length > 0 ? '현재 옷장에 있는 스타일만 선택할 수 있어요.' : '옷장이 비어 있어 모든 스타일을 고를 수 있어요.'}</small>
               </div>
             </div>
             <div className="preference-row two-settings">
-              <div className="setting-field"><label className="preference-label" htmlFor="activity">외출 목적</label><NativeSelect id="activity" value={activity} onChange={(event) => setActivity(event.target.value)}><NativeSelectOption value="출근">출근</NativeSelectOption><NativeSelectOption value="등교">등교</NativeSelectOption><NativeSelectOption value="데이트">데이트</NativeSelectOption><NativeSelectOption value="운동">운동</NativeSelectOption><NativeSelectOption value="여행">여행</NativeSelectOption></NativeSelect></div>
+              <div className="setting-field"><label className="preference-label" htmlFor="activity">외출 목적</label><NativeSelect id="activity" value={activity} onChange={(event) => setActivity(event.target.value)}><NativeSelectOption value="일상">일상</NativeSelectOption><NativeSelectOption value="출근">출근</NativeSelectOption><NativeSelectOption value="등교">등교</NativeSelectOption><NativeSelectOption value="데이트">데이트</NativeSelectOption><NativeSelectOption value="운동">운동</NativeSelectOption><NativeSelectOption value="여행">여행</NativeSelectOption></NativeSelect></div>
               <div className="setting-field"><label className="preference-label" htmlFor="sensitivity">추위 민감도</label><NativeSelect id="sensitivity" value={sensitivity} onChange={(event) => setSensitivity(event.target.value)}><NativeSelectOption value="더위를 많이 탐">더위를 많이 탐</NativeSelectOption><NativeSelectOption value="보통">보통</NativeSelectOption><NativeSelectOption value="추위를 많이 탐">추위를 많이 탐</NativeSelectOption></NativeSelect></div>
             </div>
             <div className="profile-summary"><Shirt /><p><strong>{availableStyles.length > 0 ? `${selectedStyleIsAvailable ? style : firstAvailableStyle} 스타일을 중심으로 추천해요.` : '선택할 수 있는 옷장 스타일이 없어요.'}</strong><span>{availableStyles.length > 0 ? `${activity}할 때 편하고 자연스러운 조합을 우선합니다.` : '옷장에 옷을 추가하면 선택 가능한 스타일이 표시됩니다.'}</span></p></div>
+            <Button className="profile-submit" onClick={refreshRecommendation} disabled={isBusy}><RefreshCw /> {isBusy ? '추천 만드는 중' : '이 취향으로 추천받기'}</Button>
           </article>
 
           <article className="wardrobe-card" id="wardrobe">
@@ -856,12 +942,19 @@ export default function Home() {
               </label>
               <span>{visibleWardrobe.length}벌 표시 중</span>
             </div>
+            <div className="wardrobe-options">
+              <label><input type="checkbox" checked={restRecentlyWorn} onChange={(event) => setRestRecentlyWorn(event.target.checked)} /> 최근 이틀 안에 입은 상·하의는 추천에서 쉬기</label>
+              <button type="button" onClick={() => setSelectedItems(selectedItems.length === wardrobe.length ? [] : wardrobe.map((item) => item.id))} disabled={wardrobe.length === 0}>{selectedItems.length === wardrobe.length ? '전체 해제' : '전체 선택'}</button>
+            </div>
+            <div className="shop-chips wardrobe-tabs" role="group" aria-label="옷장 카테고리">
+              {wardrobeCategories.map((item) => <button key={item} type="button" aria-pressed={mobileCategory === item} onClick={() => setMobileCategory(item)}>{item} {visibleWardrobe.filter((owned) => owned.category === item).length}</button>)}
+            </div>
             <div className="wardrobe-groups" aria-label="카테고리별 옷 목록">
               {wardrobeCategories.map((category) => {
                 const categoryColors = Array.from(new Set(wardrobe.filter((item) => item.category === category).map((item) => item.color)));
                 const activeColor = wardrobeColorFilters[category] ?? '';
                 const categoryItems = visibleWardrobe.filter((item) => item.category === category && (!activeColor || item.color === activeColor));
-                return <section className="wardrobe-group" key={category}>
+                return <section className={mobileCategory === category ? 'wardrobe-group current' : 'wardrobe-group'} key={category}>
                   <div className="wardrobe-group-heading"><div><strong>{category}</strong><small>{categoryItems.length}벌</small></div></div>
                   <div className="wardrobe-color-filter" aria-label={`${category} 색상 필터`}>
                     <button type="button" className={!activeColor ? 'active all-colors' : 'all-colors'} onClick={() => setWardrobeColorFilters((current) => ({ ...current, [category]: '' }))} aria-label={`${category} 전체 색상 보기`}>전체</button>
@@ -870,17 +963,33 @@ export default function Home() {
                   <div className="wardrobe-list">{categoryItems.map((item) => {
                   const selected = selectedItems.includes(item.id);
                   const warmthText = item.warmthLevel && item.warmthLevel >= 4 ? '따뜻함' : item.warmthLevel && item.warmthLevel <= 1 ? '가벼움' : '보통 두께';
-                  return <button key={item.id} type="button" className={selected ? 'wardrobe-item selected' : 'wardrobe-item'} onClick={() => toggleWardrobe(item.id)} aria-pressed={selected}><span className="item-color" style={{ backgroundColor: item.color }} /><span className="item-copy"><strong>{item.name}</strong><small>{[item.styleTags?.[0], warmthText, item.waterproof ? '방수' : null].filter(Boolean).join(' · ')}</small></span><span className="item-check" aria-hidden="true">{selected && <Check />}</span></button>;
-                })}{categoryItems.length === 0 && <div className="wardrobe-column-empty">해당 색상의 옷이 없어요.</div>}</div></section>;
+                  return <button key={item.id} type="button" className={selected ? 'wardrobe-item selected' : 'wardrobe-item'} onClick={() => toggleWardrobe(item.id)} aria-pressed={selected}><span className="item-color" style={{ backgroundColor: item.color }} /><span className="item-copy"><strong>{item.name}</strong><small>{[restingIds.includes(item.id) ? '쉬는 중' : null, item.styleTags?.[0], warmthText, item.waterproof ? '방수' : null].filter(Boolean).join(' · ')}</small></span><span className="item-check" aria-hidden="true">{selected && <Check />}</span></button>;
+                })}{categoryItems.length === 0 && <div className="wardrobe-column-empty">{activeColor || normalizedWardrobeSearch ? '조건에 맞는 옷이 없어요.' : `${category} 옷이 아직 없어요.`}</div>}</div></section>;
               })}
             </div>
-            <div className="wardrobe-footer"><span>{selectedItems.length}벌을 추천에 사용 중</span><Button onClick={refreshRecommendation} disabled={isBusy}><RefreshCw /> {isBusy ? '추천 만드는 중' : '추천 새로 받기'}</Button></div>
+            <div className="wardrobe-footer"><span>{selectedItems.length - restingIds.length}벌을 추천에 사용 중{restingIds.length > 0 && ` · ${restingIds.length}벌 쉬는 중`}</span><Button onClick={refreshRecommendation} disabled={isBusy}><RefreshCw /> {isBusy ? '추천 만드는 중' : '추천 새로 받기'}</Button></div>
           </article>
         </section>
 
         <footer className="app-footer"><span>날씨 데이터: 기상청 단기예보</span><span>기상특보가 있는 날에는 공식 안내를 함께 확인하세요.</span></footer>
       </div>
+      <nav className="tab-bar" aria-label="모바일 메뉴">
+        {navItems.map(({ id, label, Icon }) => <a key={id} className={activeSection === id ? 'active' : ''} href={`#${id}`}><Icon aria-hidden="true" />{label}</a>)}
+      </nav>
     </main>
+  );
+}
+
+function Pending({ loading, loadingText, failedText, onRetry }: { loading: boolean; loadingText: string; failedText: string; onRetry: () => void }) {
+  if (!loading) return <div className="pending-card"><strong>{failedText}</strong><Button variant="outline" onClick={onRetry}><RefreshCw /> 다시 시도</Button></div>;
+  return <div className="pending-card"><RefreshCw className="loading-spin" aria-hidden="true" /><strong>{loadingText}</strong></div>;
+}
+
+function ShopLinks({ query, gender }: { query: string; gender: 'female' | 'male' }) {
+  return (
+    <div className="shop-links">
+      {shopLinks(query, gender).map((shop) => <a key={shop.name} href={shop.href} target="_blank" rel="noopener noreferrer" aria-label={`${shop.name}에서 ${query} 검색 (새 창)`}>{shop.name}</a>)}
+    </div>
   );
 }
 

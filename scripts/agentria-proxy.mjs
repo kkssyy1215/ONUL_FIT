@@ -76,6 +76,7 @@ async function runAgentria(params, ability = 'main') {
 
   const statusEndpoint = endpoint.replace(/\/+$/, '');
   const deadline = Date.now() + 120_000;
+  let serverErrors = 0;
   while (Date.now() < deadline) {
     const statusResponse = await fetch(
       `${statusEndpoint}/${encodeURIComponent(requestId)}/status`,
@@ -85,7 +86,8 @@ async function runAgentria(params, ability = 'main') {
     if (!statusResponse.ok) {
       // A newly created asynchronous request can take a moment to become
       // visible to the status endpoint. Treat that short 404 window as pending.
-      if (statusResponse.status === 404) {
+      // Agentria also returns an occasional one-off 500 for a healthy run.
+      if (statusResponse.status === 404 || (statusResponse.status >= 500 && ++serverErrors <= 5)) {
         await delay(1_000);
         continue;
       }

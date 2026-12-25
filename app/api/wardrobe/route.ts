@@ -137,6 +137,7 @@ async function runWardrobeAbility(
 
   const statusEndpoint = endpoint.replace(/\/+$/, '');
   const deadline = Date.now() + 120_000;
+  let serverErrors = 0;
 
   while (Date.now() < deadline) {
     const statusResponse = await resilientFetch(
@@ -147,7 +148,8 @@ async function runWardrobeAbility(
     const statusText = await statusResponse.text();
 
     if (!statusResponse.ok) {
-      if (statusResponse.status === 404) {
+      // 정상 실행 중에도 상태 조회가 일시적으로 500을 반환할 수 있습니다.
+      if (statusResponse.status === 404 || (statusResponse.status >= 500 && ++serverErrors <= 5)) {
         await delay(1_000);
         continue;
       }

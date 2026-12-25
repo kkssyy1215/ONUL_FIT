@@ -1,0 +1,54 @@
+export function inferCategory(name: string) {
+  if (/신발|부츠|로퍼|스니커즈|운동화|러닝화|샌들|구두/.test(name)) return '신발';
+  if (/가방|우산|모자|비니|장갑|목도리|머플러|스카프|귀마개|양말|액세서리/.test(name)) return '액세서리';
+  if (/아우터|재킷|자켓|코트|패딩|가디건|바람막이|겉옷|점퍼/.test(name)) return '아우터';
+  if (/하의|바지|팬츠|슬랙스|데님|스커트|레깅스/.test(name)) return '하의';
+  return '상의';
+}
+
+type Gender = 'female' | 'male';
+
+const shops: Array<{ name: string; url: string; femaleOnly?: boolean }> = [
+  { name: '무신사', url: 'https://www.musinsa.com/search/goods?keyword=' },
+  { name: '쿠팡', url: 'https://www.coupang.com/np/search?q=' },
+  { name: '29CM', url: 'https://www.29cm.co.kr/store/search?keyword=' },
+  { name: '지그재그', url: 'https://zigzag.kr/search?keyword=', femaleOnly: true },
+];
+
+export function shopLinks(query: string, gender: Gender) {
+  return shops
+    .filter((shop) => !shop.femaleOnly || gender === 'female')
+    .map((shop) => ({ name: shop.name, href: shop.url + encodeURIComponent(query.trim()) }));
+}
+
+const genderLabel = (gender: Gender) => (gender === 'female' ? '여성' : '남성');
+
+export function styleQuery(gender: Gender, style: string, category: string, apparentTemperature: number) {
+  const season = apparentTemperature <= 8 ? '겨울' : apparentTemperature >= 24 ? '여름' : '';
+  return [genderLabel(gender), season, style, category].filter(Boolean).join(' ');
+}
+
+export function itemQuery(gender: Gender, name: string) {
+  const core = name.replace(/\([^)]*\)/g, '').split(/ 또는 |\//)[0].trim();
+  return `${genderLabel(gender)} ${core}`;
+}
+
+export type WornEntry = { date: string; items: string[] };
+
+export const kstDate = (daysAgo = 0) =>
+  new Date(Date.now() + 9 * 3_600_000 - daysAgo * 86_400_000).toISOString().slice(0, 10);
+
+// 어제·그제 입은 상의와 하의만 쉬게 하고, 그 카테고리에 입을 옷이 남지 않으면 쉬게 하지 않습니다.
+export function restingItemIds(
+  items: Array<{ id: string; name: string; category: string }>,
+  selectedIds: string[],
+  worn: WornEntry[],
+  recentDates = [kstDate(1), kstDate(2)],
+) {
+  const recent = new Set(worn.filter((entry) => recentDates.includes(entry.date)).flatMap((entry) => entry.items));
+  return ['상의', '하의'].flatMap((category) => {
+    const usable = items.filter((item) => item.category === category && selectedIds.includes(item.id));
+    const resting = usable.filter((item) => recent.has(item.name));
+    return resting.length < usable.length ? resting.map((item) => item.id) : [];
+  });
+}

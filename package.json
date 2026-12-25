@@ -13,6 +13,7 @@
     "build": "vinext build",
     "start": "wrangler dev --config dist/server/wrangler.json",
     "lint": "oxlint",
+    "test": "node --test lib/outfit.test.mjs",
     "format": "oxfmt"
   },
   "dependencies": {

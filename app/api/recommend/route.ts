@@ -1,3 +1,4 @@
+import { inferCategory } from '@/lib/outfit';
 import { resilientFetch } from '@/lib/resilient-fetch';
 
 type Essential = { name: string; reason: string; priority: 'required' | 'recommended' };
@@ -125,17 +126,17 @@ function localRecommendation(
     description = `${profile.activity} 일정에 맞춰 보온성과 미끄럼 방지를 우선했어요. 눈이 녹는 구간에서는 밑창이 미끄럽지 않은 신발을 선택하세요.`;
     seasonTag = '눈·결빙';
   } else if (cold) {
-    outfitItems = [itemName('top', ['니트', '울', '기모'], '보온 니트'), itemName('outer', ['패딩', '코트', '다운', '재킷'], '보온 아우터'), itemName('bottom', ['팬츠', '바지'], '긴 바지'), itemName('shoes', ['부츠', '운동화', '로퍼'], '막힌 신발')];
+    outfitItems = [itemName('top', ['니트', '울', '기모'], '보온 니트'), itemName('outer', ['패딩', '코트', '다운', '재킷'], '보온 아우터'), itemName('bottom', ['팬츠', '바지'], '긴 바지'), itemName('shoes', ['부츠', '운동화', '로퍼'], '앵클 부츠')];
     headline = `${profile.style} 스타일로 체온을 지키는 겹쳐 입기`;
     description = `${profile.activity}할 때 벗고 입기 쉬운 보온 레이어드를 구성했어요. ${profile.sensitivity === '추위를 많이 탐' ? '추위를 많이 타는 편이므로 목과 손목도 따뜻하게 보호하세요.' : '실내에서는 아우터를 벗어 체온을 조절하세요.'}`;
     seasonTag = '보온';
   } else if (hot) {
-    outfitItems = [itemName('top', ['린넨', '반팔', '반소매', '셔츠'], '통기성 좋은 상의'), itemName('bottom', ['반바지', '팬츠', '바지'], '가벼운 하의'), itemName('shoes', ['샌들', '스니커즈', '로퍼'], '통풍이 좋은 신발')];
+    outfitItems = [itemName('top', ['린넨', '반팔', '반소매', '셔츠'], '린넨 셔츠'), itemName('bottom', ['반바지', '팬츠', '바지'], '가벼운 하의'), itemName('shoes', ['샌들', '스니커즈', '로퍼'], '샌들')];
     headline = `${profile.style} 스타일로 시원하고 가볍게`;
     description = `${profile.activity} 일정에 맞춰 통기성과 활동성을 우선했어요. 햇볕에 오래 있으면 자외선 지수에 맞춰 선크림을 덧바르세요.`;
     seasonTag = '더운 날';
   } else if (rainy) {
-    outfitItems = [itemName('top', ['니트', '긴팔', '셔츠'], '얇은 긴팔 상의'), itemName('bottom', ['팬츠', '바지'], '젖기 쉬운 밑단이 짧은 하의'), itemName('outer', ['레인', '방수', '우비'], '생활 방수 아우터'), itemName('shoes', ['방수', '부츠'], '미끄럼이 적은 신발')];
+    outfitItems = [itemName('top', ['니트', '긴팔', '셔츠'], '얇은 긴팔 상의'), itemName('bottom', ['팬츠', '바지'], '크롭 팬츠'), itemName('outer', ['레인', '방수', '우비'], '생활 방수 아우터'), itemName('shoes', ['방수', '부츠'], '미끄럼이 적은 신발')];
     headline = `${profile.style} 스타일로 비에 젖지 않는 ${profile.activity} 코디`;
     description = '강수 가능성을 반영해 방수 아우터와 미끄럼이 적은 신발을 우선했어요. 우산을 함께 준비하면 갑작스러운 비에도 대응할 수 있습니다.';
     seasonTag = '우천';
@@ -214,6 +215,7 @@ function buildAgentriaInput(input: RecommendationInput) {
     requested_style: input.profile.style,
     activity: input.profile.activity,
     sensitivity: input.profile.sensitivity,
+    avoid_item_ids: input.wardrobe.filter((item) => !item.selected).map((item) => item.id),
     refresh_token: Math.max(0, Math.floor(input.refreshToken || 0)),
     weather_text: weatherText,
   };
@@ -245,7 +247,7 @@ function delay(milliseconds: number) {
 async function runAgentriaAbility(
   endpoint: string,
   apiKey: string,
-  params: Record<string, string | number>,
+  params: Record<string, string | number | string[]>,
 ) {
   // Workerd/Vinext serializes FormData differently from Node and Agentria
   // rejects that streamed request. A string body keeps the documented
@@ -293,6 +295,7 @@ async function runAgentriaAbility(
   // 비동기 실행 ID가 반환되면 최대 2분 동안 완료 상태를 확인합니다.
   // 실행 요청 60초 + 상태 대기 120초가 전체 상한입니다.
   const deadline = Date.now() + 120_000;
+  let serverErrors = 0;
 
   while (Date.now() < deadline) {
     const statusResponse = await resilientFetch(
@@ -303,7 +306,8 @@ async function runAgentriaAbility(
 
     const statusText = await statusResponse.text();
     if (!statusResponse.ok) {
-      if (statusResponse.status === 404) {
+      // 정상 실행 중에도 상태 조회가 일시적으로 500을 반환할 수 있습니다.
+      if (statusResponse.status === 404 || (statusResponse.status >= 500 && ++serverErrors <= 5)) {
         await delay(1_000);
         continue;
       }
@@ -335,7 +339,7 @@ async function runAgentriaAbility(
 
 async function runAgentriaThroughNodeProxy(
   proxyUrl: string,
-  params: Record<string, string | number>,
+  params: Record<string, string | number | string[]>,
 ) {
   const response = await resilientFetch(
     `${proxyUrl.replace(/\/+$/, '')}/run`,
@@ -425,8 +429,7 @@ function stringArray(value: unknown) {
 }
 
 function mapAgentriaResponse(raw: unknown, fallback: Recommendation[], wardrobe?: Array<{ name: string; category: string }>) {
-  const result = findFinalResponse(raw);
-  if (!result) return { recommendations: fallback, aiRecommendationCount: 0, missingItems: [] };
+  const result = findFinalResponse(raw) ?? {};
 
   const preparationData = isRecord(result.preparation_data) ? result.preparation_data : result.preparation;
   const preparationItems = stringArray(preparationData?.items);
@@ -562,27 +565,36 @@ function mapAgentriaResponse(raw: unknown, fallback: Recommendation[], wardrobe?
       });
     });
     missingItems = Array.from(allSuggestedItems)
-      .slice(0, 3)
+      .slice(0, 4)
       .map((name, index): MissingItem => {
-        const guessedCategory = name.includes('신발') ? '신발' : name.includes('상의') || name.includes('셔츠') || name.includes('니트') ? '상의' : name.includes('하의') || name.includes('바지') ? '하의' : name.includes('아우터') || name.includes('코트') ? '아우터' : '액세서리';
         const priority: MissingItem['priority'] = index === 0 ? 'high' : index === 1 ? 'medium' : 'low';
-        return { name, category: guessedCategory, reason: '지금 입고 있는 옷으로는 맞추기 어려운 아이템이에요.', priority };
+        return { name, category: inferCategory(name), reason: '선택한 옷장에 없어서 새로 필요한 아이템이에요.', priority };
       });
   }
   return { recommendations, aiRecommendationCount, missingItems };
 }
 
 export async function POST(request: Request) {
-  let fallback: Recommendation[] | null = null;
+  let fallback: ReturnType<typeof mapAgentriaResponse> | null = null;
   try {
     const input = await request.json() as RecommendationInput;
     if (!input?.weather?.current || !input?.profile || !Array.isArray(input?.wardrobe)) {
       return Response.json({ message: '추천에 필요한 입력값이 부족해요.' }, { status: 400 });
     }
 
-    fallback = localRecommendations(input);
+    const local = localRecommendations(input);
+    fallback = mapAgentriaResponse(null, local, input.wardrobe);
     const endpoint = process.env.AGENTRIA_API_URL;
-    if (!endpoint) return Response.json({ data: fallback, source: 'local' });
+    if (!endpoint) return Response.json({ data: local, missingItems: fallback.missingItems, source: 'local' });
+    // 입을 수 있는 옷이 없으면 어빌리티가 코디를 만들 수 없어 필요한 옷을 바로 안내합니다.
+    if (!input.wardrobe.some((item) => item.selected)) {
+      return Response.json({
+        data: local,
+        missingItems: fallback.missingItems,
+        source: 'local',
+        warning: '추천에 쓸 옷이 없어 오늘 날씨에 필요한 옷을 골랐어요. 쇼핑몰에서 바로 찾아보세요.',
+      });
+    }
 
     const apiKey = process.env.AGENTRIA_API_KEY;
     if (!apiKey) throw new Error('AGENTRIA_API_KEY가 설정되지 않았습니다.');
@@ -593,7 +605,7 @@ export async function POST(request: Request) {
       ? await runAgentriaThroughNodeProxy(nodeProxyUrl, agentriaInput)
       : await runAgentriaAbility(endpoint, apiKey, agentriaInput);
     console.log('Agentria raw response:', JSON.stringify(raw));
-    const mapped = mapAgentriaResponse(raw, fallback, input.wardrobe);
+    const mapped = mapAgentriaResponse(raw, local, input.wardrobe);
     console.log('Mapped result - aiCount:', mapped.aiRecommendationCount, 'missingItems:', mapped.missingItems.length);
     const usedFallbackCount = recommendationStrategies.length - mapped.aiRecommendationCount;
     return Response.json({
@@ -607,13 +619,11 @@ export async function POST(request: Request) {
   } catch (error) {
     console.error('Recommendation API error', error);
     if (fallback) {
-      const upstreamFailed = error instanceof Error && /Agentria API error 5\d\d/.test(error.message);
       return Response.json({
-        data: fallback,
+        data: fallback.recommendations,
+        missingItems: fallback.missingItems,
         source: 'local-fallback',
-        warning: upstreamFailed
-          ? 'AI 추천 서버가 오류를 반환해 날씨·취향·옷장 기반 보완 추천을 표시했어요.'
-          : 'AI 추천 응답이 늦어 날씨·취향·옷장 기반 보완 추천을 표시했어요.',
+        warning: 'AI 추천을 받지 못해 날씨·취향·옷장 기반 보완 추천을 표시했어요.',
       });
     }
     return Response.json({ message: '추천을 만드는 중 문제가 생겼어요. 잠시 후 다시 시도해 주세요.' }, { status: 502 });

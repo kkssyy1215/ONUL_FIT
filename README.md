@@ -49,7 +49,7 @@ cp .env.example .env.local
 }
 ```
 
-서버는 이 값을 에이전트리아 Ability Input의 `location`, `gender`, `style`, `activity`, `sensitivity`, `refreshToken`, `weatherText`로 변환합니다. 옷장 데이터는 어빌리티가 `오늘핏_옷장` 데이터 스토리지에서 직접 읽으며, `weatherText`의 풍속 단위는 실제 값과 동일한 `m/s`로 전달합니다.
+서버는 이 값을 에이전트리아 Ability Input의 `location`, `gender`, `requested_style`, `activity`, `sensitivity`, `avoid_item_ids`, `refresh_token`, `weather_text`로 변환합니다. 옷장에서 선택 해제한 옷과 최근 이틀 안에 입은 상·하의는 `avoid_item_ids`로 전달되어 추천에서 빠집니다. 옷장 데이터는 어빌리티가 `오늘핏_옷장` 데이터 스토리지에서 직접 읽으며, `weatherText`의 풍속 단위는 실제 값과 동일한 `m/s`로 전달합니다.
 
 ## Agentria 추천 흐름
 
@@ -70,6 +70,9 @@ cp .env.example .env.local
 - 날씨별 준비물과 주의사항 추천
 - 여성/남성 선택, 스타일·외출 목적·추위 민감도 설정
 - 내 옷장 등록 및 추천에 사용할 의류 선택
+- 스타일·옷 종류·날씨에 맞는 검색어로 무신사·쿠팡·29CM·지그재그 검색 열기(지그재그는 여성 선택 시)
+- 오늘 입은 코디 기록, 최근 입은 상·하의 추천 제외, 코디 공유
+- 모바일 하단 탭과 홈 화면 설치(웹 앱 매니페스트)
 - 에이전트리아 추천 API 연결 및 로컬 fallback
 - 타임아웃·재시도·동시 요청 제한을 포함한 외부 호출 처리
 - WebMCP 지원 브라우저에서 `refresh_today_fit` 도구 제공
