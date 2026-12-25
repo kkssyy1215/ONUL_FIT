@@ -1,3 +1,4 @@
+import { spendAiCalls } from '@/lib/ai-budget';
 import { resilientFetch } from '@/lib/resilient-fetch';
 
 type WardrobeItem = {
@@ -353,6 +354,13 @@ export async function POST(request: Request) {
       );
     }
 
+    if (!spendAiCalls(items.length)) {
+      return Response.json(
+        { message: '오늘 등록할 수 있는 옷 수를 모두 사용했어요. 내일 다시 시도해 주세요.' },
+        { status: 429 },
+      );
+    }
+
     const params = { items };
     const raw = nodeProxyUrl
       ? await runWardrobeThroughNodeProxy(nodeProxyUrl, params)
@@ -371,5 +379,32 @@ export async function POST(request: Request) {
       },
       { status: 502 },
     );
+  }
+}
+
+export async function DELETE(request: Request) {
+  try {
+    const { id } = await request.json() as { id?: unknown };
+    const itemId = asText(id);
+    if (!itemId) return Response.json({ message: '삭제할 옷을 골라 주세요.' }, { status: 400 });
+
+    const { endpoint, apiKey, nodeProxyUrl } = getWardrobeApiConfig();
+    if (!endpoint || !apiKey) {
+      return Response.json({ message: '옷장 API 연결 정보가 설정되지 않았습니다.' }, { status: 503 });
+    }
+
+    // items가 비어 있으면 AI 분석 없이 삭제만 실행됩니다.
+    const params = { items: [], delete_item_ids: [itemId] };
+    const raw = nodeProxyUrl
+      ? await runWardrobeThroughNodeProxy(nodeProxyUrl, params)
+      : await runWardrobeAbility(endpoint, apiKey, params);
+    const result = normalizeWardrobeResult(raw);
+    if (result.wardrobeItems.some((item) => item.id === itemId)) {
+      return Response.json({ message: '옷을 삭제하지 못했어요. 잠시 후 다시 시도해 주세요.' }, { status: 502 });
+    }
+    return Response.json({ data: result, source: 'agentria' });
+  } catch (error) {
+    console.error('Wardrobe delete API error', error);
+    return Response.json({ message: '옷을 삭제하지 못했어요. 잠시 후 다시 시도해 주세요.' }, { status: 502 });
   }
 }

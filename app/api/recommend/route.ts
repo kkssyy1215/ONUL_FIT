@@ -1,4 +1,5 @@
-import { inferCategory } from '@/lib/outfit';
+import { spendAiCalls } from '@/lib/ai-budget';
+import { fitKey, inferCategory } from '@/lib/outfit';
 import { resilientFetch } from '@/lib/resilient-fetch';
 
 type Essential = { name: string; reason: string; priority: 'required' | 'recommended' };
@@ -51,6 +52,8 @@ type RecommendationInput = {
     activityTags?: string[];
   }>;
   refreshToken?: number;
+  // 유료 AI 추천은 사용자가 직접 요청했을 때만 true로 보냅니다.
+  ai?: boolean;
 };
 
 const recommendationStrategies: Array<{
@@ -102,16 +105,25 @@ function localRecommendation(
   if (hot) essentials.push({ name: '물', reason: '높은 체감온도 대비', priority: 'recommended' });
   if (cold || snowy) essentials.push({ name: '보온 소품', reason: '낮은 체감온도 대비', priority: 'recommended' });
   if (current.windSpeed >= 8) essentials.push({ name: '바람막이', reason: '강한 바람 대비', priority: 'recommended' });
-  if (essentials.length < 3) essentials.push({ name: '얇은 겉옷', reason: '실내외 온도 차 대비', priority: 'recommended' });
+  if (essentials.length < 3) essentials.push(cold ? { name: '핫팩', reason: '오래 걸을 때 손 보온', priority: 'recommended' } : { name: '얇은 겉옷', reason: '실내외 온도 차 대비', priority: 'recommended' });
   if (essentials.length < 3) essentials.push({ name: '작은 가방', reason: '외출 준비물을 가볍게 보관', priority: 'recommended' });
 
   const selected = input.wardrobe.filter((item) => item.selected);
-  const rotation = Math.max(0, Math.floor(input.refreshToken || 0)) + rotationOffset;
+  const rotation = Math.max(0, Math.floor(input.refreshToken || 0)) * recommendationStrategies.length + rotationOffset;
+  const wet = rainy || snowy;
+  const warmthTarget = (current.apparentTemperature <= 0 ? 5 : current.apparentTemperature <= 8 ? 4 : current.apparentTemperature <= 16 ? 3 : current.apparentTemperature <= 23 ? 2 : 1)
+    + (profile.sensitivity === '추위를 많이 탐' ? 1 : profile.sensitivity === '더위를 많이 탐' ? -1 : 0);
   const chooseOwned = (category: string, keywords: string[]) => {
-    const candidates = selected.filter((item) => categoryMatches(item.category, category));
-    const matches = candidates.filter((item) => keywords.some((keyword) => item.name.toLowerCase().includes(keyword.toLowerCase())));
-    const pool = matches.length > 0 ? matches : candidates;
-    return pool.length > 0 ? pool[rotation % pool.length] : undefined;
+    const score = (item: RecommendationInput['wardrobe'][number]) =>
+      (keywords.some((keyword) => item.name.includes(keyword)) ? 2 : 0)
+      + (item.styleTags?.includes(profile.style) ? (variant.strategy === 'style_first' ? 4 : 2) : 0)
+      + (item.activityTags?.includes(profile.activity) ? 1 : 0)
+      + (wet && item.waterproof ? (variant.strategy === 'weather_first' ? 5 : 2) : 0)
+      - Math.abs((item.warmthLevel ?? 3) - warmthTarget) * (variant.strategy === 'weather_first' ? 3 : 2);
+    const ranked = selected
+      .filter((item) => categoryMatches(item.category, category))
+      .sort((a, b) => score(b) - score(a));
+    return ranked.length > 0 ? ranked[rotation % ranked.length] : undefined;
   };
   const itemName = (category: string, keywords: string[], fallback: string) => chooseOwned(category, keywords)?.name || fallback;
 
@@ -161,7 +173,7 @@ function localRecommendation(
     missingCategories: [],
     headline,
     description,
-    notice: rainy ? '비가 오는 시간대에는 미끄러운 길을 주의하세요.' : hot ? '한낮의 장시간 야외 활동은 피하고 물을 자주 마시세요.' : '시간대별 기온을 확인하고 얇은 겉옷을 조절하세요.',
+    notice: rainy ? '비가 오는 시간대에는 미끄러운 길을 주의하세요.' : hot ? '한낮의 장시간 야외 활동은 피하고 물을 자주 마시세요.' : cold ? '목과 손을 따뜻하게 감싸고 나가세요.' : '시간대별 기온을 확인하고 얇은 겉옷을 조절하세요.',
     matchScore: Math.min(98, 72 + Math.min(selected.length, 6) * 3 + Math.min(selectedCategoryCount, categoryCount) * 3),
     tags: [variant.strategyLabel, profile.style, profile.activity, seasonTag],
     essentials: essentials.slice(0, 3),
@@ -216,7 +228,6 @@ function buildAgentriaInput(input: RecommendationInput) {
     activity: input.profile.activity,
     sensitivity: input.profile.sensitivity,
     avoid_item_ids: input.wardrobe.filter((item) => !item.selected).map((item) => item.id),
-    refresh_token: Math.max(0, Math.floor(input.refreshToken || 0)),
     weather_text: weatherText,
   };
 }
@@ -247,7 +258,7 @@ function delay(milliseconds: number) {
 async function runAgentriaAbility(
   endpoint: string,
   apiKey: string,
-  params: Record<string, string | number | string[]>,
+  params: Record<string, string | string[]>,
 ) {
   // Workerd/Vinext serializes FormData differently from Node and Agentria
   // rejects that streamed request. A string body keeps the documented
@@ -339,7 +350,7 @@ async function runAgentriaAbility(
 
 async function runAgentriaThroughNodeProxy(
   proxyUrl: string,
-  params: Record<string, string | number | string[]>,
+  params: Record<string, string | string[]>,
 ) {
   const response = await resilientFetch(
     `${proxyUrl.replace(/\/+$/, '')}/run`,
@@ -433,11 +444,10 @@ function mapAgentriaResponse(raw: unknown, fallback: Recommendation[], wardrobe?
 
   const preparationData = isRecord(result.preparation_data) ? result.preparation_data : result.preparation;
   const preparationItems = stringArray(preparationData?.items);
-  const preparationMessage = typeof preparationData?.message === 'string' ? preparationData.message : undefined;
   const essentials = preparationItems.length > 0
     ? preparationItems.slice(0, 3).map((name, index): Essential => ({
       name,
-      reason: preparationMessage || '오늘 날씨에 필요한 준비물이에요.',
+      reason: '',
       priority: index === 0 ? 'required' : 'recommended',
     }))
     : null;
@@ -574,6 +584,8 @@ function mapAgentriaResponse(raw: unknown, fallback: Recommendation[], wardrobe?
   return { recommendations, aiRecommendationCount, missingItems };
 }
 
+const aiCache = new Map<string, object>();
+
 export async function POST(request: Request) {
   let fallback: ReturnType<typeof mapAgentriaResponse> | null = null;
   try {
@@ -584,38 +596,44 @@ export async function POST(request: Request) {
 
     const local = localRecommendations(input);
     fallback = mapAgentriaResponse(null, local, input.wardrobe);
+    const localResult = { data: local, missingItems: fallback.missingItems, source: 'local' };
     const endpoint = process.env.AGENTRIA_API_URL;
-    if (!endpoint) return Response.json({ data: local, missingItems: fallback.missingItems, source: 'local' });
+    if (input.ai !== true || !endpoint) return Response.json(localResult);
     // 입을 수 있는 옷이 없으면 어빌리티가 코디를 만들 수 없어 필요한 옷을 바로 안내합니다.
     if (!input.wardrobe.some((item) => item.selected)) {
-      return Response.json({
-        data: local,
-        missingItems: fallback.missingItems,
-        source: 'local',
-        warning: '추천에 쓸 옷이 없어 오늘 날씨에 필요한 옷을 골랐어요. 쇼핑몰에서 바로 찾아보세요.',
-      });
+      return Response.json({ ...localResult, warning: '추천에 쓸 옷이 없어 오늘 날씨에 필요한 옷을 골랐어요.' });
     }
 
     const apiKey = process.env.AGENTRIA_API_KEY;
     if (!apiKey) throw new Error('AGENTRIA_API_KEY가 설정되지 않았습니다.');
+
+    const key = fitKey(input.weather, input.profile, input.wardrobe);
+    const cached = aiCache.get(key);
+    if (cached) return Response.json(cached);
+    if (!spendAiCalls(1)) {
+      return Response.json({ ...localResult, warning: '오늘 준비된 AI 추천을 모두 사용했어요. 기본 추천은 계속 볼 수 있어요.' });
+    }
 
     const agentriaInput = buildAgentriaInput(input);
     const nodeProxyUrl = process.env.AGENTRIA_NODE_PROXY_URL;
     const raw = nodeProxyUrl
       ? await runAgentriaThroughNodeProxy(nodeProxyUrl, agentriaInput)
       : await runAgentriaAbility(endpoint, apiKey, agentriaInput);
-    console.log('Agentria raw response:', JSON.stringify(raw));
     const mapped = mapAgentriaResponse(raw, local, input.wardrobe);
-    console.log('Mapped result - aiCount:', mapped.aiRecommendationCount, 'missingItems:', mapped.missingItems.length);
     const usedFallbackCount = recommendationStrategies.length - mapped.aiRecommendationCount;
-    return Response.json({
+    const result = {
       data: mapped.recommendations,
       missingItems: mapped.missingItems,
       source: mapped.aiRecommendationCount > 0 ? 'agentria' : 'local-fallback',
       warning: usedFallbackCount > 0
-        ? `AI 추천 ${usedFallbackCount}개를 날씨·취향·옷장 기반 보완 추천으로 대체했어요.`
+        ? `AI 추천 ${usedFallbackCount}개를 기본 추천으로 채웠어요.`
         : undefined,
-    });
+    };
+    if (mapped.aiRecommendationCount > 0) {
+      if (aiCache.size >= 200) aiCache.clear();
+      aiCache.set(key, result);
+    }
+    return Response.json(result);
   } catch (error) {
     console.error('Recommendation API error', error);
     if (fallback) {
@@ -623,7 +641,7 @@ export async function POST(request: Request) {
         data: fallback.recommendations,
         missingItems: fallback.missingItems,
         source: 'local-fallback',
-        warning: 'AI 추천을 받지 못해 날씨·취향·옷장 기반 보완 추천을 표시했어요.',
+        warning: 'AI 추천을 받지 못해 기본 추천을 보여드려요.',
       });
     }
     return Response.json({ message: '추천을 만드는 중 문제가 생겼어요. 잠시 후 다시 시도해 주세요.' }, { status: 502 });

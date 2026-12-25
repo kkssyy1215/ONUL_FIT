@@ -52,3 +52,26 @@ export function restingItemIds(
     return resting.length < usable.length ? resting.map((item) => item.id) : [];
   });
 }
+
+type FitWeather = {
+  current: { apparentTemperature: number; kind: string; precipitationProbability: number; uvLabel: string; windSpeed: number };
+  officialAlert?: boolean;
+};
+type FitProfile = { gender: string; style: string; activity: string; sensitivity: string };
+
+// AI 추천이 달라질 만한 조건만 묶은 키입니다. 같은 키면 저장된 결과를 다시 써서 유료 호출을 하지 않습니다.
+export function fitKey(
+  { current, officialAlert }: FitWeather,
+  profile: FitProfile,
+  wardrobe: Array<{ id: string; name: string; selected?: boolean }>,
+  date = kstDate(),
+) {
+  return JSON.stringify([
+    date,
+    profile.gender, profile.style, profile.activity, profile.sensitivity,
+    Math.round(current.apparentTemperature / 3), current.kind, current.precipitationProbability >= 40,
+    current.uvLabel, current.windSpeed >= 8, officialAlert === true,
+    // 삭제한 옷의 번호가 새 옷에 다시 쓰일 수 있어 이름도 함께 비교합니다.
+    wardrobe.filter((item) => item.selected).map((item) => `${item.id}:${item.name}`).sort(),
+  ]);
+}
