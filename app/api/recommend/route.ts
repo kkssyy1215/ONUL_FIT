@@ -1,4 +1,7 @@
+import { currentUser } from '@/lib/account';
 import { spendAiCalls } from '@/lib/ai-budget';
+import { listItems } from '@/lib/closet';
+import { getDb } from '@/lib/db';
 import { fitKey, inferCategory } from '@/lib/outfit';
 import { resilientFetch } from '@/lib/resilient-fetch';
 
@@ -228,6 +231,17 @@ function buildAgentriaInput(input: RecommendationInput) {
     activity: input.profile.activity,
     sensitivity: input.profile.sensitivity,
     avoid_item_ids: input.wardrobe.filter((item) => !item.selected).map((item) => item.id),
+    // 보내지 않으면 어빌리티가 공용 예시 옷장을 읽으므로 로그인한 사람의 옷을 항상 넣습니다.
+    wardrobe_items: input.wardrobe.map((item) => ({
+      id: item.id,
+      name: item.name,
+      category: item.category,
+      color: item.color ?? '#A0A0A0',
+      style: JSON.stringify(item.styleTags ?? []),
+      warmth_level: item.warmthLevel ?? 3,
+      activity: JSON.stringify(item.activityTags ?? []),
+      waterproof: item.waterproof === true,
+    })),
     weather_text: weatherText,
   };
 }
@@ -258,7 +272,7 @@ function delay(milliseconds: number) {
 async function runAgentriaAbility(
   endpoint: string,
   apiKey: string,
-  params: Record<string, string | string[]>,
+  params: Record<string, unknown>,
 ) {
   // Workerd/Vinext serializes FormData differently from Node and Agentria
   // rejects that streamed request. A string body keeps the documented
@@ -350,7 +364,7 @@ async function runAgentriaAbility(
 
 async function runAgentriaThroughNodeProxy(
   proxyUrl: string,
-  params: Record<string, string | string[]>,
+  params: Record<string, unknown>,
 ) {
   const response = await resilientFetch(
     `${proxyUrl.replace(/\/+$/, '')}/run`,
@@ -599,6 +613,13 @@ export async function POST(request: Request) {
     const localResult = { data: local, missingItems: fallback.missingItems, source: 'local' };
     const endpoint = process.env.AGENTRIA_API_URL;
     if (input.ai !== true || !endpoint) return Response.json(localResult);
+
+    const db = await getDb();
+    const user = await currentUser(db, request);
+    if (!user) return Response.json({ message: '로그인하면 내 옷으로 AI 코디를 받을 수 있어요.' }, { status: 401 });
+    // 유료 호출에는 화면이 보낸 옷이 아니라 이 사용자의 저장된 옷만 씁니다.
+    const usable = new Set(input.wardrobe.filter((item) => item.selected).map((item) => item.id));
+    input.wardrobe = (await listItems(db, user.id)).map((item) => ({ ...item, selected: usable.has(item.id) }));
     // 입을 수 있는 옷이 없으면 어빌리티가 코디를 만들 수 없어 필요한 옷을 바로 안내합니다.
     if (!input.wardrobe.some((item) => item.selected)) {
       return Response.json({ ...localResult, warning: '추천에 쓸 옷이 없어 오늘 날씨에 필요한 옷을 골랐어요.' });
@@ -610,7 +631,7 @@ export async function POST(request: Request) {
     const key = fitKey(input.weather, input.profile, input.wardrobe);
     const cached = aiCache.get(key);
     if (cached) return Response.json(cached);
-    if (!spendAiCalls(1)) {
+    if (!await spendAiCalls(db, user.id, 1)) {
       return Response.json({ ...localResult, warning: '오늘 준비된 AI 추천을 모두 사용했어요. 기본 추천은 계속 볼 수 있어요.' });
     }
 

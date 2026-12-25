@@ -10,7 +10,7 @@ export const metadata: Metadata = {
   description: '오늘의 날씨, 챙길 것, 내 취향과 옷장을 반영한 옷차림을 한 번에 확인하세요.',
 };
 
-export const viewport: Viewport = { width: 'device-width', initialScale: 1, viewportFit: 'cover', themeColor: '#f4f6f3' };
+export const viewport: Viewport = { width: 'device-width', initialScale: 1, viewportFit: 'cover', themeColor: '#f6f7f9' };
 
 export default function RootLayout({ children }: Readonly<{ children: React.ReactNode }>) {
   return (

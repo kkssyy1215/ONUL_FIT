@@ -1,4 +1,7 @@
+import { currentUser } from '@/lib/account';
 import { spendAiCalls } from '@/lib/ai-budget';
+import { getDb } from '@/lib/db';
+import { listItems, uniqueName } from '@/lib/closet';
 import { resilientFetch } from '@/lib/resilient-fetch';
 
 type WardrobeItem = {
@@ -11,6 +14,7 @@ type WardrobeItem = {
   activityTags: string[];
   waterproof: boolean;
   selected: boolean;
+  photo?: string;
 };
 
 type WardrobeResult = {
@@ -236,7 +240,10 @@ function normalizeWardrobeResult(raw: unknown): WardrobeResult {
   const result = findWardrobeResult(raw);
   if (!result) throw new Error('옷장 API 결과에서 wardrobeItems를 찾지 못했습니다.');
 
-  const rawItems = Array.isArray(result.wardrobeItems)
+  // analyze_only로 부르면 저장 없이 분석한 옷만 analyzedItems로 돌아옵니다.
+  const rawItems = Array.isArray(result.analyzedItems)
+    ? result.analyzedItems
+    : Array.isArray(result.wardrobeItems)
     ? result.wardrobeItems
     : Array.isArray(result.wardrobe_items)
       ? result.wardrobe_items
@@ -244,7 +251,7 @@ function normalizeWardrobeResult(raw: unknown): WardrobeResult {
   const wardrobeItems = rawItems.flatMap((value): WardrobeItem[] => {
     if (!isRecord(value)) return [];
 
-    const id = asText(value.id);
+    const id = asText(value.id) || (typeof value.index === 'number' ? String(value.index) : '');
     const name = asText(value.name);
     const category = asText(value.category);
     if (!id || !name || !category) return [];
@@ -281,130 +288,113 @@ function getWardrobeApiConfig() {
   };
 }
 
-export async function GET() {
-  try {
-    const { endpoint, apiKey, nodeProxyUrl } = getWardrobeApiConfig();
-    if (!endpoint || !apiKey) {
-      return Response.json(
-        { message: '옷장 목록 조회 API 연결 정보가 설정되지 않았습니다.' },
-        { status: 503 },
-      );
-    }
+async function callWardrobe(params: Record<string, unknown>) {
+  const { endpoint, apiKey, nodeProxyUrl } = getWardrobeApiConfig();
+  if (!endpoint || !apiKey) throw new Error('옷장 API 연결 정보가 설정되지 않았습니다.');
+  return normalizeWardrobeResult(nodeProxyUrl
+    ? await runWardrobeThroughNodeProxy(nodeProxyUrl, params)
+    : await runWardrobeAbility(endpoint, apiKey, params));
+}
 
-    // 저장과 조회가 통합된 동일한 Ability를 사용합니다.
-    // 빈 items 배열이면 저장 없이 기존 DB 목록만 반환합니다.
-    const params = { items: [] };
-    const raw = nodeProxyUrl
-      ? await runWardrobeThroughNodeProxy(nodeProxyUrl, params)
-      : await runWardrobeAbility(endpoint, apiKey, params);
-    const result = normalizeWardrobeResult(raw);
-    return Response.json({ data: result, source: 'agentria' });
+const allowedCategories = ['상의', '하의', '아우터', '신발', '액세서리'];
+const MAX_ITEMS = 150;
+const MAX_PHOTO = 1_500_000;
+
+// 예시 옷장은 누구에게나 같으므로 방문할 때마다 Agentria를 부르지 않고 10분 동안 다시 씁니다.
+let sample: { data: WardrobeResult; expires: number } | undefined;
+
+const fail = (message: string, status: number) => Response.json({ message }, { status });
+const compact = (text: string) => text.replace(/\s/g, '').toLowerCase();
+const listResult = (wardrobeItems: WardrobeItem[], message = '') => Response.json({
+  data: { success: true, message, wardrobeItems, wardrobeCount: wardrobeItems.length },
+});
+
+export async function GET(request: Request) {
+  try {
+    const db = await getDb();
+    const user = await currentUser(db, request);
+    if (user) return listResult(await listItems(db, user.id));
+    // 로그인 전에는 Agentria 저장소의 옷을 읽기 전용 예시 옷장으로 보여줍니다. AI 분석은 부르지 않습니다.
+    if (!sample || sample.expires < Date.now()) {
+      sample = { data: await callWardrobe({ items: [] }), expires: Date.now() + 600_000 };
+    }
+    return Response.json({ data: sample.data });
   } catch (error) {
     console.error('Wardrobe list API error', error);
-    return Response.json(
-      {
-        message:
-          error instanceof Error
-            ? error.message
-            : '옷장 목록을 불러오지 못했어요. 잠시 후 다시 시도해 주세요.',
-      },
-      { status: 502 },
-    );
+    return fail('옷장을 불러오지 못했어요. 잠시 후 다시 시도해 주세요.', 502);
   }
 }
 
 export async function POST(request: Request) {
   try {
-    const input = await request.json() as { items?: unknown };
-    const allowedCategories = ['상의', '하의', '아우터', '신발', '액세서리'];
-    const rawItems = Array.isArray(input.items) ? input.items : [];
+    const db = await getDb();
+    const user = await currentUser(db, request);
+    if (!user) return fail('로그인하면 내 옷을 등록할 수 있어요.', 401);
 
-    if (rawItems.length === 0 || rawItems.length > 5) {
-      return Response.json(
-        { message: '옷은 한 번에 1벌부터 최대 5벌까지 추가할 수 있어요.' },
-        { status: 400 },
-      );
-    }
+    const input = await request.json().catch(() => ({})) as { items?: unknown; photo?: unknown };
+    const photo = typeof input.photo === 'string' ? input.photo : undefined;
+    const items: Array<{ image: string } | WardrobeInputItem> = [];
+    const owned = await listItems(db, user.id);
+    const names = owned.map((item) => item.name);
 
-    const items: WardrobeInputItem[] = [];
-    for (const value of rawItems) {
-      if (!isRecord(value)) {
-        return Response.json(
-          { message: '각 옷 정보는 이름과 카테고리를 포함해야 해요.' },
-          { status: 400 },
-        );
+    if (photo !== undefined) {
+      if (photo.length > MAX_PHOTO || !/^data:image\/jpeg;base64,\/9j\/[A-Za-z0-9+/]+=*$/.test(photo)) return fail('이 사진은 등록할 수 없어요. 다른 사진을 골라 주세요.', 400);
+      items.push({ image: photo });
+    } else {
+      const rawItems = Array.isArray(input.items) ? input.items : [];
+      if (rawItems.length === 0 || rawItems.length > 5) return fail('옷은 한 번에 1벌부터 5벌까지 추가할 수 있어요.', 400);
+      const taken = new Set(names.map(compact));
+      for (const value of rawItems) {
+        const name = isRecord(value) ? asText(value.name).slice(0, 80) : '';
+        const category = isRecord(value) ? asText(value.category) : '';
+        if (!name || !allowedCategories.includes(category)) return fail('모든 옷의 이름과 종류를 입력해 주세요.', 400);
+        if (taken.has(compact(name))) return fail(`'${name}'은(는) 이미 옷장에 있거나 두 번 입력했어요.`, 409);
+        taken.add(compact(name));
+        items.push({ name, category });
       }
+    }
+    if (owned.length + items.length > MAX_ITEMS) return fail(`옷장에는 ${MAX_ITEMS}벌까지 넣을 수 있어요.`, 409);
+    if (!await spendAiCalls(db, user.id, items.length)) return fail('오늘 쓸 수 있는 AI 분석을 모두 사용했어요. 내일 다시 등록해 주세요.', 429);
 
-      const name = asText(value.name);
-      const category = asText(value.category);
-      if (!name || !allowedCategories.includes(category)) {
-        return Response.json(
-          { message: '모든 옷의 이름과 올바른 카테고리를 입력해 주세요.' },
-          { status: 400 },
-        );
-      }
-      items.push({ name, category });
+    const { wardrobeItems: analyzed } = await callWardrobe({ items, analyze_only: true });
+    if (analyzed.length === 0) {
+      return fail(photo ? '사진에서 옷을 찾지 못했어요. 한 벌이 잘 보이게 다시 찍어 주세요.' : '옷을 분석하지 못했어요. 이름을 조금 더 자세히 적어 주세요.', 422);
     }
 
-    const { endpoint, apiKey, nodeProxyUrl } = getWardrobeApiConfig();
-    if (!endpoint || !apiKey) {
-      return Response.json(
-        { message: '옷장 API 연결 정보가 설정되지 않았습니다.' },
-        { status: 503 },
-      );
-    }
+    const added = analyzed.map((item) => {
+      const typed = items[Number(item.id)];
+      // 직접 적은 이름은 그대로 두고, 사진은 AI가 지은 이름이 겹치면 번호를 붙입니다.
+      const name = typed && 'name' in typed ? typed.name : uniqueName(item.name, names);
+      return { ...item, name, color: /^#[0-9a-f]{6}$/i.test(item.color) ? item.color : '#A0A0A0' };
+    });
+    await db.batch(added.map((item) => db.prepare(
+      `INSERT INTO items (user_id, name, category, color, style, warmth_level, activity, waterproof, photo)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    ).bind(
+      user.id, item.name, item.category, item.color, JSON.stringify(item.styleTags), item.warmthLevel,
+      JSON.stringify(item.activityTags), item.waterproof ? 1 : 0, photo ?? null,
+    )));
 
-    if (!spendAiCalls(items.length)) {
-      return Response.json(
-        { message: '오늘 등록할 수 있는 옷 수를 모두 사용했어요. 내일 다시 시도해 주세요.' },
-        { status: 429 },
-      );
-    }
-
-    const params = { items };
-    const raw = nodeProxyUrl
-      ? await runWardrobeThroughNodeProxy(nodeProxyUrl, params)
-      : await runWardrobeAbility(endpoint, apiKey, params);
-    const result = normalizeWardrobeResult(raw);
-
-    return Response.json({ data: result, source: 'agentria' });
+    const label = added.length === 1 ? `'${added[0].name}'을(를) ${added[0].category}에` : `${added.length}벌을 옷장에`;
+    const failed = items.length - added.length;
+    return listResult(await listItems(db, user.id), `${label} 넣었어요.${failed ? ` ${failed}벌은 분석하지 못했어요.` : ''}`);
   } catch (error) {
     console.error('Wardrobe API error', error);
-    return Response.json(
-      {
-        message:
-          error instanceof Error
-            ? error.message
-            : '옷장에 저장하지 못했어요. 잠시 후 다시 시도해 주세요.',
-      },
-      { status: 502 },
-    );
+    return fail('옷장에 저장하지 못했어요. 잠시 후 다시 시도해 주세요.', 502);
   }
 }
 
 export async function DELETE(request: Request) {
   try {
-    const { id } = await request.json() as { id?: unknown };
-    const itemId = asText(id);
-    if (!itemId) return Response.json({ message: '삭제할 옷을 골라 주세요.' }, { status: 400 });
-
-    const { endpoint, apiKey, nodeProxyUrl } = getWardrobeApiConfig();
-    if (!endpoint || !apiKey) {
-      return Response.json({ message: '옷장 API 연결 정보가 설정되지 않았습니다.' }, { status: 503 });
-    }
-
-    // items가 비어 있으면 AI 분석 없이 삭제만 실행됩니다.
-    const params = { items: [], delete_item_ids: [itemId] };
-    const raw = nodeProxyUrl
-      ? await runWardrobeThroughNodeProxy(nodeProxyUrl, params)
-      : await runWardrobeAbility(endpoint, apiKey, params);
-    const result = normalizeWardrobeResult(raw);
-    if (result.wardrobeItems.some((item) => item.id === itemId)) {
-      return Response.json({ message: '옷을 삭제하지 못했어요. 잠시 후 다시 시도해 주세요.' }, { status: 502 });
-    }
-    return Response.json({ data: result, source: 'agentria' });
+    const db = await getDb();
+    const user = await currentUser(db, request);
+    if (!user) return fail('로그인이 필요해요.', 401);
+    const { id } = await request.json().catch(() => ({})) as { id?: unknown };
+    const row = await db.prepare('DELETE FROM items WHERE id = ? AND user_id = ? RETURNING id').bind(Number(id), user.id).first();
+    if (!row) return fail('이미 삭제했거나 없는 옷이에요.', 404);
+    return listResult(await listItems(db, user.id));
   } catch (error) {
     console.error('Wardrobe delete API error', error);
-    return Response.json({ message: '옷을 삭제하지 못했어요. 잠시 후 다시 시도해 주세요.' }, { status: 502 });
+    return fail('옷을 삭제하지 못했어요. 잠시 후 다시 시도해 주세요.', 502);
   }
 }
