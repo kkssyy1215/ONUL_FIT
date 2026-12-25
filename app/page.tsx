@@ -30,6 +30,7 @@ import {
   UserRound,
 } from 'lucide-react';
 
+import { ShopPreviews } from '@/components/shop-previews';
 import { WeatherScene } from '@/components/weather-scene';
 import { AuthDialog, type AuthMode } from '@/components/auth-dialog';
 import { Garment, GarmentDefs, Hanger } from '@/components/garment';
@@ -795,7 +796,7 @@ export default function Home() {
             {wardrobeCategories.map((item) => <button key={item} type="button" aria-pressed={shopCategory === item} onClick={() => { setShopCategory(item); setShopText(undefined); }}>{item}</button>)}
           </fieldset>
           <div className="search-field"><Search aria-hidden="true" /><Input value={shopQuery} maxLength={80} onChange={(event) => setShopText(event.target.value)} placeholder="예: 검정 울 코트" aria-label="쇼핑 검색어" /></div>
-          {shopQuery.trim() ? <ShopLinks query={shopQuery} gender={gender} /> : <p className="empty">찾고 싶은 옷을 입력해 주세요.</p>}
+          {shopQuery.trim() ? <ShopPreviews query={shopQuery} gender={gender} category={shopCategory} typed={shopText !== undefined} /> : <p className="empty">찾고 싶은 옷을 입력해 주세요.</p>}
         </section>
 
         <footer className="app-footer">날씨는 기상청 단기예보를 사용해요. 특보가 있는 날에는 공식 안내를 함께 확인하세요.</footer>
@@ -858,7 +859,7 @@ function Choices({ label, value, options, onChange, hint }: { label: string; val
 function ShopLinks({ query, gender }: { query: string; gender: Gender }) {
   return (
     <div className="shop-links">
-      {shopLinks(query, gender).map((shop) => <a key={shop.name} href={shop.href} target="_blank" rel="noopener noreferrer" aria-label={`${shop.name}에서 ${query} 검색 (새 창)`}>{shop.name}</a>)}
+      {shopLinks(query, gender).map((shop) => <a key={shop.id} data-shop={shop.id} href={shop.href} target="_blank" rel="noopener noreferrer" aria-label={`${shop.name}에서 ${query} 검색 (새 창)`}>{shop.name}</a>)}
     </div>
   );
 }

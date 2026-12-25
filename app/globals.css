@@ -268,8 +268,46 @@ li[data-category="신발"] .closet-item:hover .hung { transform: none; }
 .shop { display: grid; gap: 14px; }
 .shop .section-heading { margin-bottom: 8px; }
 .shop .search-field { width: min(420px, 100%); margin-top: 8px; }
-.shop .shop-links a { min-width: 120px; min-height: 50px; color: #fff; border-color: var(--wine); background: var(--wine); }
-.shop .shop-links a:hover { background: #742640; }
+[data-shop="musinsa"] { --brand: #000; }
+[data-shop="coupang"] { --brand: #346aff; }
+[data-shop="29cm"] { --brand: #8d8a84; }
+[data-shop="zigzag"] { --brand: #fa4d9b; }
+.shop-links a::before { width: 8px; height: 8px; margin-right: 8px; content: ''; border-radius: 50%; background: var(--brand); }
+.shop-cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 16px; margin-top: 10px; }
+.shop-card { display: flex; flex-direction: column; min-width: 0; overflow: hidden; border: 1px solid var(--border); border-radius: 16px; background: #fff; transition: transform .2s, box-shadow .2s; }
+.shop-card:hover { transform: translateY(-4px); box-shadow: 0 14px 28px rgb(42 24 32 / 14%); }
+.shop-top { display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; padding: 16px; }
+.shop-top b { font-size: 23px; line-height: 28px; }
+.shop-query { display: flex; align-items: center; gap: 8px; height: 36px; padding: 0 12px; font-size: 14px; }
+.shop-query span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.shop-query svg { flex: none; width: 16px; }
+.shop-shelf { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; padding: 0 16px; }
+.shop-shelf > span { display: grid; place-items: center; aspect-ratio: 4 / 5; padding: 9px; background: #f3f3f4; }
+.shop-go { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: auto; padding: 14px 16px 16px; }
+.shop-go strong, .shop-go small { display: block; }
+.shop-go small { color: var(--subtle); font-size: 14px; }
+.shop-go svg { flex: none; width: 20px; transition: transform .2s; }
+.shop-card:hover .shop-go svg { transform: translate(3px, -3px); }
+.shop-note { color: var(--subtle); font-size: 14px; }
+.shop-card[data-shop="musinsa"] .shop-top { margin-bottom: 16px; color: #fff; background: #000; }
+.shop-card[data-shop="musinsa"] b { font-weight: 900; letter-spacing: -.02em; }
+.shop-card[data-shop="musinsa"] .shop-query { border-radius: 4px; background: #2b2b2b; }
+.shop-card[data-shop="coupang"] b { font-weight: 800; letter-spacing: -.03em; }
+.shop-card[data-shop="coupang"] i { color: #5a2d1c; font-style: normal; }
+.shop-card[data-shop="coupang"] i:nth-child(4) { color: #e0242a; }
+.shop-card[data-shop="coupang"] i:nth-child(5) { color: #f5a11a; }
+.shop-card[data-shop="coupang"] i:nth-child(6) { color: #87b52b; }
+.shop-card[data-shop="coupang"] i:nth-child(7) { color: #1a9fdc; }
+.shop-card[data-shop="coupang"] .shop-query { border: 2px solid #346aff; border-radius: 3px; }
+.shop-card[data-shop="coupang"] .shop-query svg { color: #346aff; }
+.shop-card[data-shop="coupang"] .shop-shelf > span { border-radius: 6px; background: #eef3ff; }
+.shop-card[data-shop="29cm"] b { font-size: 27px; font-weight: 500; letter-spacing: -.05em; }
+.shop-card[data-shop="29cm"] .shop-query { padding: 0; border-bottom: 1px solid #000; }
+.shop-card[data-shop="29cm"] .shop-shelf { gap: 1px; padding: 0; }
+.shop-card[data-shop="29cm"] .shop-shelf > span { background: #f0eeea; }
+.shop-card[data-shop="zigzag"] b { color: #e8327f; font-weight: 900; letter-spacing: -.06em; }
+.shop-card[data-shop="zigzag"] .shop-query { border-radius: 18px; background: #ffeaf4; }
+.shop-card[data-shop="zigzag"] .shop-shelf > span { border-radius: 12px; background: #fff3f8; }
 .app-footer { color: var(--subtle); font-size: 14px; }
 
 .auth { gap: 6px; }
@@ -350,7 +388,11 @@ li[data-category="신발"] .closet-item:hover .hung { transform: none; }
   .add-row [data-slot="input"] { flex-basis: 100%; }
   .add-row [data-slot="native-select-wrapper"] { flex: 1; }
   .missing { grid-template-columns: minmax(0, 1fr); }
-  .shop .shop-links { display: grid; grid-template-columns: 1fr 1fr; }
+  .shop-cards { grid-template-columns: 1fr 1fr; gap: 10px; }
+  .shop-top { padding: 12px; }
+  .shop-shelf { grid-template-columns: 1fr 1fr; padding: 0 12px; }
+  .shop-shelf > span:nth-child(3) { display: none; }
+  .shop-go { padding: 12px; }
 }
 
 @media (prefers-reduced-motion: reduce) {

@@ -1,0 +1,9 @@
+{
+  "requested_style": "미니멀",
+  "avoid_item_ids": [],
+  "location": "서울",
+  "gender": "female",
+  "activity": "출근",
+  "weather_text": "{\"location\":\"서울\",\"current\":{\"temperature\":12,\"apparentTemperature\":9,\"humidity\":78,\"precipitation\":2.5,\"precipitationProbability\":80,\"windSpeed\":5.4,\"weatherCode\":63,\"kind\":\"rain\",\"label\":\"비가 내리고 쌀쌀해요\",\"uvIndex\":2},\"daily\":{\"minTemperature\":8,\"maxTemperature\":14},\"hourly\":[{\"time\":\"08:00\",\"temperature\":9,\"precipitationProbability\":80,\"weatherCode\":63},{\"time\":\"13:00\",\"temperature\":14,\"precipitationProbability\":70,\"weatherCode\":61},{\"time\":\"18:00\",\"temperature\":10,\"precipitationProbability\":75,\"weatherCode\":63}],\"weatherAlert\":\"\",\"officialAlert\":false,\"alertFlags\":[]}",
+  "sensitivity": "보통"
+}

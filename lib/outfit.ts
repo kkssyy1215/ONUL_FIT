@@ -6,19 +6,19 @@ export function inferCategory(name: string) {
   return '상의';
 }
 
-type Gender = 'female' | 'male';
+export type Gender = 'female' | 'male';
 
-const shops: Array<{ name: string; url: string; femaleOnly?: boolean }> = [
-  { name: '무신사', url: 'https://www.musinsa.com/search/goods?keyword=' },
-  { name: '쿠팡', url: 'https://www.coupang.com/np/search?q=' },
-  { name: '29CM', url: 'https://www.29cm.co.kr/store/search?keyword=' },
-  { name: '지그재그', url: 'https://zigzag.kr/search?keyword=', femaleOnly: true },
+const shops: Array<{ id: string; name: string; note: string; url: string; femaleOnly?: boolean }> = [
+  { id: 'musinsa', name: '무신사', note: '캐주얼과 스트릿 브랜드', url: 'https://www.musinsa.com/search/goods?keyword=' },
+  { id: 'coupang', name: '쿠팡', note: '배송이 빠른 기본템', url: 'https://www.coupang.com/np/search?q=' },
+  { id: '29cm', name: '29CM', note: '감도 높은 디자이너 브랜드', url: 'https://www.29cm.co.kr/store/search?keyword=' },
+  { id: 'zigzag', name: '지그재그', note: '여성 쇼핑몰 모아 보기', url: 'https://zigzag.kr/search?keyword=', femaleOnly: true },
 ];
 
 export function shopLinks(query: string, gender: Gender) {
   return shops
     .filter((shop) => !shop.femaleOnly || gender === 'female')
-    .map((shop) => ({ name: shop.name, href: shop.url + encodeURIComponent(query.trim()) }));
+    .map((shop) => ({ id: shop.id, name: shop.name, note: shop.note, href: shop.url + encodeURIComponent(query.trim()) }));
 }
 
 const genderLabel = (gender: Gender) => (gender === 'female' ? '여성' : '남성');
