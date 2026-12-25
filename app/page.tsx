@@ -593,6 +593,7 @@ export default function Home() {
     }
   }
 
+  const greeting = greet(weather?.current);
   const locationForm = (
     <form className="location-search" onSubmit={submitLocation}>
       <Input type="search" aria-label="날씨를 확인할 지역" value={locationInput} onChange={(event) => setLocationInput(event.target.value)} placeholder="서울, 마포구" autoComplete="address-level2" />
@@ -616,11 +617,11 @@ export default function Home() {
       </header>
 
       <div className="page-shell">
-        <section className="stage" id="today" data-kind={weather?.current.kind} aria-label="오늘의 날씨와 코디">
+        <section className="stage" id="today" data-kind={weather?.current.kind} style={{ '--wind': Math.min(3, (weather?.current.windSpeed ?? 0) * 0.4) } as CSSProperties} aria-label="오늘의 날씨와 코디">
           {weather && <WeatherScene kind={weather.current.kind} />}
           <div className="stage-weather" aria-busy={isWeatherLoading}>
             <p>{dateLabel}</p>
-            <h1>오늘은 <br />이렇게 입어요</h1>
+            <h1>{greeting[0]} <br />{greeting[1]}</h1>
             {locationForm}
             {weather ? <>
               <div className="now"><p className="temperature">{weather.current.temperature}°</p><div><WeatherIcon type={weather.current.kind} /><p>{weather.current.label}</p></div></div>
@@ -637,10 +638,11 @@ export default function Home() {
           <div className="stage-look" id="outfit" aria-busy={isAiLoading}>
             {look ? <>
               <ul className="rail look" key={`${recommendation?.source}-${look.combinationId}-${look.outfitItems.join()}`} aria-label="추천 코디" aria-live="polite">
-                {look.outfitItems.map((name) => {
+                {look.outfitItems.map((name, index) => {
                   const owned = wardrobe.find((item) => item.name === name);
                   const category = owned?.category ?? inferCategory(name);
-                  return <li key={name} data-category={category}>
+                  const along = 0.043 + 0.912 * (index + 0.5) / look.outfitItems.length;
+                  return <li key={name} data-category={category} style={{ '--sag': 104 * along * (1 - along) } as CSSProperties}>
                     <span className="hung">{category !== '신발' && <Hanger />}<Garment name={name} category={category} color={owned?.color} photo={owned?.photo} /></span>
                     <span className="look-name"><strong>{name}</strong>{!owned && <small>옷장에 없음</small>}</span>
                   </li>;
@@ -862,6 +864,16 @@ function ShopLinks({ query, gender }: { query: string; gender: Gender }) {
       {shopLinks(query, gender).map((shop) => <a key={shop.id} data-shop={shop.id} href={shop.href} target="_blank" rel="noopener noreferrer" aria-label={`${shop.name}에서 ${query} 검색 (새 창)`}>{shop.name}</a>)}
     </div>
   );
+}
+
+function greet(now?: { kind: WeatherKind; apparentTemperature: number }) {
+  if (!now) return ['오늘은', '이렇게 입어요'];
+  if (now.kind === 'rain') return ['비가 와요,', '젖지 않게 입어요'];
+  if (now.kind === 'snow') return ['눈이 와요,', '포근하게 입어요'];
+  if (now.apparentTemperature <= 0) return ['꽁꽁 추워요,', '겹겹이 입어요'];
+  if (now.apparentTemperature <= 12) return ['쌀쌀해요,', '따뜻하게 입어요'];
+  if (now.apparentTemperature <= 23) return ['딱 좋은 날씨예요,', '가볍게 입어요'];
+  return ['더워요,', '시원하게 입어요'];
 }
 
 function WeatherIcon({ type }: { type: WeatherKind }) {
